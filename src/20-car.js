@@ -71,7 +71,8 @@ const carFlameMat = new T3.MeshBasicMaterial({ vertexColors: true, transparent: 
 const carEnvMats = [carPart, carGlass], carRedraw = [];
 // The player's point light travels with the car. From the chase camera it sits in mirror position on every glossy panel and burns the
 // clearcoat out to white, so the car's own materials leave point lights out and take their light from sun, sky and the reflection map.
-const carNoPoint = m => { m.onBeforeCompile = s => { s.fragmentShader = s.fragmentShader.replace('#include <lights_fragment_begin>', T3.ShaderChunk.lights_fragment_begin.replace('( NUM_POINT_LIGHTS > 0 ) && defined( RE_Direct )', '0')); }; return m; };
+// A low sun opposite the camera does the same at grazing angles, so the direct highlight is capped under the bloom runaway.
+const carNoPoint = m => { m.onBeforeCompile = s => { s.fragmentShader = s.fragmentShader.replace('#include <lights_fragment_begin>', T3.ShaderChunk.lights_fragment_begin.replace('( NUM_POINT_LIGHTS > 0 ) && defined( RE_Direct )', '0')).replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\nreflectedLight.directSpecular = min(reflectedLight.directSpecular, vec3(.45));'); }; return m; };
 carNoPoint(carPart); carNoPoint(carGlass);
 
 /* ---- reflections: a tiny scene built from the track environment, prefiltered once per track load ---- */
