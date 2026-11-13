@@ -829,10 +829,11 @@ SD.on('frame', () => {
    - sunlight entering through hull windows and hangar glazing is drawn as additive shafts and pools of light,
    - long ground shadows are flat dark quads laid along the sun direction.
    Nothing here glows except knee-high runway lamps and the lap gate lamps: speed pads are painted on.
-   Publishes track.landmarks (also def.landmarks) and track.clear for the destructible scenery module. */
+   Publishes track.landmarks (also def.landmarks) and track.clear for the destructible scenery module. A listed landmark is built
+   by that module as a collapsible structure, so nothing is drawn for it here except its ground shadow, which leaves when it falls. */
 const tkSrgb = hex => new T3.Color(hex).convertSRGBToLinear();
 const tkLit = new T3.MeshStandardMaterial({ roughness: .85, metalness: .05 }), tkRock = new T3.MeshStandardMaterial({ roughness: 1, metalness: 0, flatShading: true });
-const tkUnlit = new T3.MeshBasicMaterial(), tkLampOff = new T3.Color(.05, .07, .08), tkZero = new T3.Matrix4().makeScale(0, 0, 0), tkSph = new T3.SphereGeometry(1, 16, 8), tkMesa = new T3.CylinderGeometry(.8, 1, 1, 7), tkRib = new T3.TorusGeometry(1, .022, 5, 44);
+const tkUnlit = new T3.MeshBasicMaterial(), tkLampOff = new T3.Color(.05, .07, .08), tkSph = new T3.SphereGeometry(1, 16, 8), tkMesa = new T3.CylinderGeometry(.8, 1, 1, 7), tkRib = new T3.TorusGeometry(1, .022, 5, 44);
 // sunlit palette (instance colours on tkLit and tkRock)
 const tkPAL = ['#b9b3a6', '#b4b9bb', '#e0dccf', '#8a4b2c', '#3d4144', '#d2b382', '#5f8f8a', '#c79a3a', '#a8503c', '#3b4b63', '#1d2c31', '#9aa39f', '#7d6a58', '#8e4c36', '#743f2e', '#a2684a', '#8c9296', '#cfc2a0', '#1c1c1c', '#e07a2a'].map(tkSrgb);
 const P_CONC = 0, P_ALU = 1, P_WHITE = 2, P_RUST = 3, P_STEEL = 4, P_SAND = 5, P_GLASS = 10, P_WALL = 11, P_ROOF = 12, P_GALV = 16, P_CREAM = 17, P_TYRE = 18, P_SOCK = 19;
@@ -939,8 +940,8 @@ function tkDesert(track) {
   const runs = (test, minLen) => { const out = []; let i0 = -1; for (let i = 0; i <= n; i++) { const t = i < n && test(i); if (t && i0 < 0) i0 = i; if (!t && i0 >= 0) { if (i - i0 >= minLen) out.push([i0, i - 1]); i0 = -1; } } return out; }; // [first, last] sample runs. No run on this circuit crosses the start line
   const hulls = runs(i => kind[i] === K_ALU && closed(i), 8), sheds = runs(i => kind[i] === K_FLOOR, 8), pipes = runs(i => kind[i] === K_PIPE && closed(i), 8);
   const marks = track.landmarks = def.landmarks = [], noBuild = new Uint8Array(n);
-  // a landmark: what the destruct module may bring down. from = tick() taken before its parts were written, so the parts can be hidden when it falls
-  const mark = (kindName, pos, h, from) => { let bi = 0, bd = 1e18; for (let i = 0; i < n; i++) { const d = pos.distanceToSquared(P[i]); if (d < bd) { bd = d; bi = i; } } marks.push({ kind: kindName, pos: pos.clone(), s: sAt(bi), h, up: true, from, to: tick() }); };
+  // a landmark: a tall thing the destruct module builds and may bring down. from = sp.length before its ground shadow was written
+  const mark = (kindName, pos, h, from) => { let bi = 0, bd = 1e18; for (let i = 0; i < n; i++) { const d = pos.distanceToSquared(P[i]); if (d < bd) { bd = d; bi = i; } } marks.push({ kind: kindName, pos: pos.clone(), s: sAt(bi), h, up: true, from, to: sp.length }); for (let i = bi - 24; i <= bi + 24; i++) noBuild[mod(i, n)] = 1; };
 
   /* ---- sky dome and sun disc: re-centred on each view's camera (see the 'view' handler below) ---- */
   const sky = track.sky = new T3.Group(), dome = new T3.Mesh(new T3.SphereGeometry(2100, 32, 16), new T3.MeshBasicMaterial({ map: tkSkyTex, side: T3.BackSide, fog: false, depthWrite: false }));
@@ -987,7 +988,6 @@ function tkDesert(track) {
 
   /* ---- instance lists, light shafts, ground shadows ---- */
   const bx = [], cyl = [], sph = [], dark = [], rib = [], ribL = [], lampL = [], lamps = [], mesa = [], lp = [], lc = [], sp = [], ux = V(), va = V(), vb = V(), vc = V(), vd = V();
-  const lists = [bx, cyl, sph, dark, rib, ribL, lampL], tick = () => lists.map(l => l.length).concat(sp.length);
   const glow = (a, c, d, e, i0, i1) => { for (const [v, k] of [[a, i0], [c, i0], [d, i1], [d, i1], [c, i0], [e, i1]]) { lp.push(v.x, v.y, v.z); lc.push(k, k * .8, k * .5); } }; // additive quad a c / d e, brightness i0 at a c and i1 at d e
   const shadow = (ax, az, cx, cz, h0, h1) => { const y = G0 + .05; for (const v of [[ax + shX * h0, az + shZ * h0], [cx + shX * h0, cz + shZ * h0], [ax + shX * h1, az + shZ * h1], [ax + shX * h1, az + shZ * h1], [cx + shX * h0, cz + shZ * h0], [cx + shX * h1, cz + shZ * h1]]) sp.push(v[0], y, v[1]); }; // shadow of the edge a..c lifted from h0 to h1
   const shadowOf = (x, z, w, h) => { const l = Math.hypot(shX, shZ), px = -shZ / l * w / 2, pz = shX / l * w / 2; shadow(x - px, z - pz, x + px, z + pz, 0, h); }; // an upright thing w wide and h tall standing at x, z
@@ -1049,8 +1049,7 @@ function tkDesert(track) {
         glow(va.copy(p).addScaledVector(T[i], .8), vb.copy(p).addScaledVector(T[i], -.8), vc.copy(p2).addScaledVector(T[i], 1), vd.copy(p2).addScaledVector(T[i], -1), .04, .012);
         pool(hit.s, hit.th, i, 1.3, 1.9, .3); } }
     for (const i of [i0, i1]) { frm(i); put(ribL, p.copy(P[i]).addScaledVector(N[i], R[i]), m4, R[i] + .25, R[i] + .25, 16, P_STEEL); } // torn rim hides the gap between the two skins
-    frm(i0 + 10); const tailS = i0 + 10, crown = 2 * R[tailS] + .2, t0 = tick(); // the tail is the end you enter by: fin on the crown, raked back
-    local(tailS, 0, crown - 1, 0, p); local(tailS, 0, crown + 36, -17, p2); beam(bx, p, p2, 1.5, 25, T[tailS], hn ? 6 : 8); local(tailS, 0, crown + 36, -17, p); local(tailS, 0, crown + 40, -18, p2); beam(bx, p, p2, 1.5, 19, T[tailS], P_WHITE);
+    frm(i0 + 10); const tailS = i0 + 10, crown = 2 * R[tailS] + .2, t0 = sp.length; // the tail is the end you enter by. Its fin is a landmark: only the tailplanes are drawn here
     for (const sg of [-1, 1]) { local(tailS, sg * 7, R[tailS] + 6, -4, p); local(tailS, sg * 30, R[tailS] + 8, -13, p2); beam(bx, p, p2, 13, 1.1, N[tailS], P_WHITE); }
     shadow(P[tailS].x, P[tailS].z, P[tailS].x - T[tailS].x * 20, P[tailS].z - T[tailS].z * 20, crown, crown + 38); local(tailS, 0, 0, -8, va); va.y = G0; mark('tailfin', va, crown + 40, t0);
     frm(im); for (const sg of [-1, 1]) { local(im, sg * (R[im] + 8), 5.3, 14, p); local(im, sg * (R[im] + 42), 2.2, -4, p2); beam(bx, p, p2, 28, 2.2, N[im], P_ALU); // wing stubs, tips down in the sand
@@ -1062,7 +1061,7 @@ function tkDesert(track) {
   /* ---- hangar: sheet walls and a gabled roof over the half-pipe, lined dark, trusses overhead, glazing high in the sunward wall ---- */
   sheds.forEach(r => { const i0 = r[0] + 2, i1 = r[1] - 2, im = (i0 + i1) >> 1, L = (i1 - i0) * ds, W = 33, EH = 23, RH = 33, DW = 24, DH = 20; frm(im);
     const at = (x, y, z, out) => local(im, x, y - P[im].y + G0, z, out), sunSide = b.dot(sun) > 0 ? 1 : -1; // hangar coordinates: x right, y above ground, z along from the middle
-    at(0, .06, 0, p); put(bx, p, m4, W * 2 + 44, .12, L + 70, P_CONC); const t0 = tick(); // apron
+    at(0, .06, 0, p); put(bx, p, m4, W * 2 + 44, .12, L + 70, P_CONC); // apron
     for (const sg of [-1, 1]) { at(sg * W, EH / 2, 0, p); put(bx, p, m4, .9, EH, L, P_WALL); at(sg * (W - .7), EH / 2, 0, p); put(dark, p, m4, .5, EH, L - 1, 0); // walls and their lining
       at(sg * (W + .6), EH, 0, p); at(0, RH + .4, 0, p2); beam(bx, p, p2, L + 3, .8, N[im], P_ROOF); at(sg * (W - .6), EH - .7, 0, p); at(0, RH - .5, 0, p2); beam(dark, p, p2, L - 1, .4, N[im], 0); // roof slope and lining
       for (const e of [-1, 1]) { const z = e * L / 2; at(sg * (W + DW) / 2, EH / 2, z, p); put(bx, p, m4, W - DW, EH, .9, P_WALL); at(sg * (W + DW) / 2, EH / 2, z - e * .7, p); put(dark, p, m4, W - DW, EH, .4, 0); // door cheeks
@@ -1079,7 +1078,7 @@ function tkDesert(track) {
         glow(va.copy(p).addScaledVector(N[im], wh / 2), vb.copy(p).addScaledVector(N[im], -wh / 2), vc.copy(p2).addScaledVector(N[im], wh / 2 + .6), vd.copy(p2).addScaledVector(N[im], -wh / 2 - .6), .03, .01); pool(hit.s, hit.th, i, 4.5, 2.6, .16); } }
     for (const e of [-1, 1]) for (let k = 0; k < 9; k++) { const sA = sAt(e < 0 ? r[0] : r[1]) - e * k * 3, kk = .16 * (1 - k / 9), kn = .16 * (1 - (k + 1) / 9), w = 13 / R[im]; // daylight spilling in at each door
       track.toWorld(sA, -w, .1, va); track.toWorld(sA, w, .1, vb); track.toWorld(sA - e * 3, -w, .1, vc); track.toWorld(sA - e * 3, w, .1, vd); glow(va, vb, vc, vd, kk, kn); }
-    for (const sg of [-1, 1]) { at(sg * W, 0, -L / 2, va); at(sg * W, 0, L / 2, vb); shadow(va.x, va.z, vb.x, vb.z, 0, sg === sunSide ? EH : RH); } at(0, 0, 0, va); mark('hangar', va, RH, t0);
+    for (const sg of [-1, 1]) { at(sg * W, 0, -L / 2, va); at(sg * W, 0, L / 2, vb); shadow(va.x, va.z, vb.x, vb.z, 0, sg === sunSide ? EH : RH); }
     for (let i = r[0] - 14; i <= r[1] + 14; i++) noBuild[mod(i, n)] = 1; });
 
   /* ---- pipeline: flanges and saddles along the pipe, and a wheel of spokes on two A-frames holding up the loop ---- */
@@ -1093,11 +1092,10 @@ function tkDesert(track) {
   });
 
   /* ---- control tower inside the bend, its base building, and a water tower by the dune: all tall enough to reach the track ---- */
-  { const tx = 782, tz = 195; let t0 = tick(); rod(cyl, p.set(tx, G0, tz), p2.set(tx, G0 + 40, tz), 4.4, P_CONC); rod(cyl, p.set(tx, G0 + 40, tz), p2.set(tx, G0 + 41.4, tz), 8.6, P_STEEL); rod(cyl, p.set(tx, G0 + 41.4, tz), p2.set(tx, G0 + 46.4, tz), 7.2, P_GLASS);
-    rod(cyl, p.set(tx, G0 + 46.4, tz), p2.set(tx, G0 + 47.6, tz), 8.8, P_CONC); slab(bx, tx, G0 + 47.6, G0 + 58, tz, .5, .5, 0, P_STEEL); slab(lampL, tx, G0 + 58, G0 + 58.8, tz, .9, .9, 0, 2);
-    shadowOf(tx, tz, 9, 47); mark('tower', va.set(tx, G0, tz), 48, t0); slab(bx, tx - 20, G0, G0 + 7, tz + 6, 26, 15, 0, P_CREAM); slab(bx, tx - 20, G0 + 7, G0 + 7.6, tz + 6, 27.5, 16.5, 0, P_ROOF); shadowOf(tx - 20, tz + 6, 26, 7.5);
-    const wx = -330, wz = 342 + 80; t0 = tick(); for (const [dx, dz] of [[-6, -6], [6, -6], [-6, 6], [6, 6]]) beam(bx, p.set(wx + dx * 1.5, G0, wz + dz * 1.5), p2.set(wx + dx * .7, G0 + 40, wz + dz * .7), .7, .7, tkYup, P_RUST);
-    rod(cyl, p.set(wx, G0 + 40, wz), p2.set(wx, G0 + 52, wz), 9.5, P_CREAM); rod(cyl, p.set(wx, G0 + 52, wz), p2.set(wx, G0 + 53.5, wz), 10, P_RUST); rod(cyl, p.set(wx, G0, wz), p2.set(wx, G0 + 40, wz), 1.1, P_RUST); shadowOf(wx, wz, 19, 53); mark('watertower', va.set(wx, G0, wz), 54, t0); }
+  { const tx = 782, tz = 195; let t0 = sp.length; shadowOf(tx, tz, 9, 47); mark('tower', va.set(tx, G0, tz), 48, t0); // the tower itself is a landmark, its base building is plain scenery
+    slab(bx, tx - 20, G0, G0 + 7, tz + 6, 26, 15, 0, P_CREAM); slab(bx, tx - 20, G0 + 7, G0 + 7.6, tz + 6, 27.5, 16.5, 0, P_ROOF); shadowOf(tx - 20, tz + 6, 26, 7.5);
+    const wx = -330, wz = 342 + 80; t0 = sp.length; shadowOf(wx, wz, 19, 53); mark('watertower', va.set(wx, G0, wz), 54, t0);
+    const hi = Math.round(330 / ds); frm(hi); tmp.set(b.x, 0, b.z).normalize(); va.copy(P[hi]).addScaledVector(tmp, lipX(hi) + bankW[hi * 2 + 1] + 20); va.y = G0; t0 = sp.length; shadowOf(va.x, va.z, 40, 18); mark('hangar', va, 18, t0); } // a derelict shed on the infield side of the runway, clear of the sand bank
 
   /* ---- windsock at the crest of the dune ---- */
   { let c = 0; for (let i = 0; i < n; i++) if (kind[i] === K_SAND && P[i].y > P[c].y) c = i; frm(c); track.surf(c, A[c], 0, p).addScaledVector(b, 1.5); p2.copy(p).addScaledVector(N[c], 9); beam(bx, p, p2, .22, .22, T[c], P_GALV);
@@ -1132,13 +1130,12 @@ function tkDesert(track) {
 
   /* ---- commit: instanced meshes, light shafts, shadows, signs ---- */
   const inst = (g, mat, list, pal) => kit.inst(grp, g, mat, list, pal);
-  const ms = [inst(tkBox, tkLit, bx, tkPAL), inst(tkCyl, tkLit, cyl, tkPAL), inst(tkSph, tkLit, sph, tkPAL), inst(tkBox, tkUnlit, dark, tkUPAL), inst(tkRib, tkUnlit, rib, tkUPAL), inst(tkRib, tkLit, ribL, tkPAL), inst(tkBox, tkGlow, lampL, tkLAMP)]; inst(tkMesa, tkRock, mesa, tkPAL); // ms lines up with lists
+  inst(tkBox, tkLit, bx, tkPAL); inst(tkCyl, tkLit, cyl, tkPAL); inst(tkSph, tkLit, sph, tkPAL); inst(tkMesa, tkRock, mesa, tkPAL); inst(tkBox, tkUnlit, dark, tkUPAL); inst(tkRib, tkUnlit, rib, tkUPAL); inst(tkRib, tkLit, ribL, tkPAL); inst(tkBox, tkGlow, lampL, tkLAMP);
   track.lamps = inst(tkBox, tkGlow, lamps, tkHOT); track.lampKey = -1; track.lampIdle = tkLampOff; // in daylight the gate lamps are dark glass until the countdown lights them
   const flat = (arr, mat, cols, order) => { const g = new T3.BufferGeometry(); g.setAttribute('position', new T3.Float32BufferAttribute(arr, 3)); if (cols) g.setAttribute('color', new T3.Float32BufferAttribute(cols, 3)); const m = new T3.Mesh(g, mat); m.frustumCulled = false; m.renderOrder = order; grp.add(m); return g.attributes.position; };
   const shPos = flat(sp, tkShadowMat, null, 1); flat(lp, tkLightMat, lc, 3);
-  // each landmark can be taken out of the static scene and put back (the 'frame' handler below does it when its destruct target falls or is reset)
-  for (const lm of marks) { const set = on => { lists.forEach((l, k) => { for (let i = lm.from[k]; i < lm.to[k]; i++) ms[k].setMatrixAt(i, on ? l[i][0] : tkZero); ms[k].instanceMatrix.needsUpdate = true; }); const a = lm.from[lists.length], b2 = lm.to[lists.length]; for (let i = a; i < b2; i++) shPos.array[i] = on ? sp[i] : 0; shPos.needsUpdate = true; };
-    lm.hide = () => set(false); lm.show = () => set(true); lm.ghost = true; } // ghost: destruct draws nothing standing here, only the pieces as they break away
+  // a landmark's shadow can be lifted off the ground and laid back (the 'frame' handler below does it when the destruct target falls or is reset)
+  for (const lm of marks) { const set = on => { for (let i = lm.from; i < lm.to; i++) shPos.array[i] = on ? sp[i] : 0; shPos.needsUpdate = true; }; lm.hide = () => set(false); lm.show = () => set(true); }
   kit.signMesh(grp, canvasTex(1024, 1024, g => tkDrawDesertAtlas(g, track)), 1, g => tkDrawDesertAtlas(g, track));
 
   /* ---- for the destructible scenery module: stretches of open channel whose 3 m to 40 m margins hold nothing of mine ---- */
@@ -1147,7 +1144,7 @@ function tkDesert(track) {
 }
 // keep the sky centred on whichever camera is about to render, so the dome never clips or shows parallax
 SD.on('view', v => { if (track && track.sky) track.sky.position.copy(v.cam.position); });
-// a landmark whose destruct target has fallen leaves the static scene, and returns when the target is reset. SD.targets lists landmark structures first, in landmark order.
+// the shadow of a landmark whose destruct target has fallen leaves the ground, and returns when the target is reset. SD.targets lists landmark structures first, in landmark order.
 SD.on('frame', () => { const L = track && track.landmarks, tg = SD.targets; if (!L) return;
   for (let k = 0; k < L.length; k++) { const m = L[k], t = tg && tg[k], up = !(t && t.kind === m.kind && t.alive === false); if (up !== m.up) { m.up = up; if (up) m.show(); else m.hide(); } } });
 /* ================= car =================
@@ -1223,7 +1220,8 @@ const carFlameMat = new T3.MeshBasicMaterial({ vertexColors: true, transparent: 
 const carEnvMats = [carPart, carGlass], carRedraw = [];
 // The player's point light travels with the car. From the chase camera it sits in mirror position on every glossy panel and burns the
 // clearcoat out to white, so the car's own materials leave point lights out and take their light from sun, sky and the reflection map.
-const carNoPoint = m => { m.onBeforeCompile = s => { s.fragmentShader = s.fragmentShader.replace('#include <lights_fragment_begin>', T3.ShaderChunk.lights_fragment_begin.replace('( NUM_POINT_LIGHTS > 0 ) && defined( RE_Direct )', '0')); }; return m; };
+// A low sun opposite the camera does the same at grazing angles, so the direct highlight is capped under the bloom runaway.
+const carNoPoint = m => { m.onBeforeCompile = s => { s.fragmentShader = s.fragmentShader.replace('#include <lights_fragment_begin>', T3.ShaderChunk.lights_fragment_begin.replace('( NUM_POINT_LIGHTS > 0 ) && defined( RE_Direct )', '0')).replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\nreflectedLight.directSpecular = min(reflectedLight.directSpecular, vec3(.45));'); }; return m; };
 carNoPoint(carPart); carNoPoint(carGlass);
 
 /* ---- reflections: a tiny scene built from the track environment, prefiltered once per track load ---- */
