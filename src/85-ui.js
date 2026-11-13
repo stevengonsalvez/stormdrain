@@ -57,7 +57,7 @@ SD.on('raceSetup', () => { for (const h of uiHuds) uiHudReset(h); for (const c o
 
 /* minimap: the centreline seen from above (x right, z down). Outline is cached per HUD, dots are redrawn about 20 times a second. */
 SD.on('track', tr => {
-  let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9; for (const p of tr.P) { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); z0 = Math.min(z0, p.z); z1 = Math.max(z1, p.z); }
+  let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9; for (const p of tr.P.concat(...(tr.spurs || []).map(sp => sp.P))) { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); z0 = Math.min(z0, p.z); z1 = Math.max(z1, p.z); }
   const dx = Math.max(1, x1 - x0), dz = Math.max(1, z1 - z0), asp = clamp(dx / dz, .6, 2), area = 76; // area in em squared
   uiMap = { x0, z0, dx, dz, w: Math.sqrt(area * asp), h: Math.sqrt(area / asp) }; uiGen++;
   uiInfo();
@@ -74,6 +74,8 @@ function uiMapBuild(h, px) {
   run(null, 'rgba(4,7,9,.62)', Math.max(4, .46 * u));                  // dark bed so the line reads over a bright scene
   run(false, 'rgba(213,226,228,.5)', Math.max(1.5, .13 * u));          // closed pipe: thin
   run(true, 'rgba(213,226,228,.95)', Math.max(2, .2 * u));             // open channel: heavy
+  for (const sp of track.spurs || []) { g.strokeStyle = 'rgba(255,154,46,.95)'; g.lineWidth = Math.max(1.5, .13 * u); g.setLineDash([.3 * u, .28 * u]); g.beginPath(); // alternate routes: dashed amber
+    for (let i = 0; i <= sp.n; i++) if (sp.A[i] > .01) g.lineTo(sp.P[i].x * s + ox, sp.P[i].z * s + oz); else g.moveTo(sp.P[i].x * s + ox, sp.P[i].z * s + oz); g.stroke(); g.setLineDash([]); }
   const tx = track.T[0].x, tz = track.T[0].z, tl = Math.hypot(tx, tz) || 1, k = .42 * u / tl; // start line tick, square to the track
   g.strokeStyle = '#ff9a2e'; g.lineWidth = Math.max(2, .2 * u); g.lineCap = 'butt'; g.beginPath(); g.moveTo(P[0].x * s + ox - tz * k, P[0].z * s + oz + tx * k); g.lineTo(P[0].x * s + ox + tz * k, P[0].z * s + oz - tx * k); g.stroke();
   h.map = { bg, g: el.getContext('2d'), W, H, s, ox, oz, u };
