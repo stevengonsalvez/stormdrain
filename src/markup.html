@@ -1,0 +1,55 @@
+
+<div id="app" data-state="title">
+  <canvas id="view" tabindex="0" aria-label="Race view"></canvas>
+  <div id="huds"></div>
+  <div id="touch">
+    <div class="t-base" id="t-base"></div>
+    <div class="t-nub" id="t-nub"></div>
+    <button class="t-btn" id="t-fire" type="button" hidden>Fire</button>
+    <button class="t-btn" id="t-brake" type="button" hidden>Brake</button>
+    <button class="t-btn" id="t-boost" type="button" hidden>Boost</button>
+    <button class="t-btn sq" id="t-pause" type="button" hidden aria-label="Pause">II</button>
+    <button class="t-btn sq" id="t-reset" type="button" hidden aria-label="Reset car">Rst</button>
+  </div>
+  <div id="menu">
+    <div class="m-veil"></div>
+    <div class="m-title">
+      <div class="m-grid">
+        <div class="m-head">
+          <div class="m-eyebrow"><b>PROTOTYPE 0.5</b><span id="m-info">Outfall 9</span></div>
+          <div class="m-hazard"></div>
+          <h1 class="m-word">STORMDRAIN</h1>
+          <p class="m-premise">The flood tunnels under the drowned city run dry for six hours a night. Hold your speed and the ceiling is road.</p>
+          <p class="m-rule">Below 145 km/h the ceiling lets go. Land on either side and keep driving.</p>
+        </div>
+        <div class="m-opts" id="m-opts">
+          <div class="m-opt"><span class="k" id="lbl-players">Players</span><div class="seg" id="seg-players" role="group" aria-labelledby="lbl-players" data-nav="seg"></div></div>
+          <div class="m-opt"><span class="k" id="lbl-laps">Laps</span><div class="seg" id="seg-laps" role="group" aria-labelledby="lbl-laps" data-nav="seg"></div></div>
+          <div class="m-opt wide"><span class="k" id="lbl-track">Track</span><div class="seg" id="seg-track" role="group" aria-labelledby="lbl-track" data-nav="seg"></div></div>
+          <div class="m-opt grow"><span class="k" id="lbl-ai">Opponents</span><div class="seg" id="seg-ai" role="group" aria-labelledby="lbl-ai" data-nav="seg"></div></div>
+          <div class="m-opt"><span class="k" id="lbl-diff">Difficulty</span><div class="seg" id="seg-diff" role="group" aria-labelledby="lbl-diff" data-nav="seg"></div></div>
+        </div>
+        <div class="m-actions" data-nav="row"><button class="btn primary" id="b-drive" type="button">Race</button><button class="btn" id="b-sound" type="button" aria-pressed="true">Sound on</button></div>
+        <dl class="m-keys" id="m-keys"></dl>
+      </div>
+    </div>
+    <div class="m-panel m-pause" role="dialog" aria-labelledby="h-pause">
+      <span class="k" id="p-info">Outfall 9</span>
+      <h2 id="h-pause">PAUSED</h2>
+      <div class="m-actions col" data-nav="col"><button class="btn primary" id="b-resume" type="button">Resume</button><button class="btn" id="b-restart" type="button">Restart race</button><button class="btn" id="b-sound-p" type="button" aria-pressed="true">Sound on</button><button class="btn" id="b-quit" type="button">Back to title</button></div>
+      <dl class="m-keys" id="p-keys"></dl>
+    </div>
+    <div class="m-panel m-results" role="dialog" aria-labelledby="h-result">
+      <span class="k" id="r-info">Outfall 9 · final order</span>
+      <h2 id="h-result">RESULT</h2>
+      <table class="m-table">
+        <thead><tr><th scope="col">#</th><th scope="col">Driver</th><th scope="col">Time</th><th scope="col">Best lap</th></tr></thead>
+        <tbody id="m-order"></tbody>
+      </table>
+      <p class="m-note"><i></i>Fastest lap of the race</p>
+      <div class="m-actions" data-nav="row"><button class="btn primary" id="b-again" type="button">Race again</button><button class="btn" id="b-title" type="button">Back to title</button></div>
+    </div>
+  </div>
+  <div id="fatal" hidden></div>
+</div>
+
