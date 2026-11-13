@@ -3,7 +3,7 @@ Usage: python3 test/smoke.py [players=2] [outdir=/tmp]   (run ./build.sh first).
 import sys, json, os, tempfile
 from playwright.sync_api import sync_playwright
 here = os.path.dirname(os.path.abspath(__file__)); players = int(sys.argv[1]) if len(sys.argv) > 1 else 2
-out = sys.argv[2] if len(sys.argv) > 2 else tempfile.gettempdir()
+out = os.path.abspath(sys.argv[2]) if len(sys.argv) > 2 else tempfile.gettempdir()
 page = os.path.join(out, 'stormdrain-page.html')
 open(page, 'w').write('<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body>' + open(os.path.join(here, '..', 'stormdrain.html')).read() + '</body></html>')
 with sync_playwright() as p:
