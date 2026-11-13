@@ -75,8 +75,8 @@ with sync_playwright() as p:
           let minGap = 99; const big = window.__mine().filter(h => h.big), R = SD.track.R[t.ds.i], A = t.ds.A;
           for (const h of big) { const iv = big.filter(g => Math.abs(g.s - h.s) < 12).map(g => [g.th - g.r / R, g.th + g.r / R]).sort((a, b) => a[0] - b[0]); let x = -A, best = 0; for (const [l, hi] of iv) { best = Math.max(best, l - x); x = Math.max(x, hi); } best = Math.max(best, A - x); minGap = Math.min(minGap, best * R); }
           o.minGap = +minGap.toFixed(1);
-          let nan = false, blasts = 0, drags = 0; const laps0 = SD.cars.map(c => c.total);
-          for (let i = 0; i < 40 && !SD.race.done; i++) { SD.simulate(1); if (window.__nan()) nan = true; for (const c of SD.cars) { if (!c.on) blasts++; if (c.drag > 0) drags++; } if (i === 28) o.hazAt29 = window.__mine().length; }
+          let nan = false, blasts = 0, drags = 0; const laps0 = SD.cars.map(c => c.total); const h0 = window.__mine(); /* only this collapse: rivals may drop other structures meanwhile */
+          for (let i = 0; i < 40 && !SD.race.done; i++) { SD.simulate(1); if (window.__nan()) nan = true; for (const c of SD.cars) { if (!c.on) blasts++; if (c.drag > 0) drags++; } if (i === 28) o.hazAt29 = window.__mine().filter(h => h0.includes(h)).length; }
           o.nan = nan; o.airSamples = blasts; o.dragSamples = drags; o.moved = SD.cars.map((c, i) => Math.round(c.total - laps0[i]));
           for (let i = 0; i < 200 && !SD.race.done; i++) { SD.simulate(1); if (window.__nan()) o.nan = true; }
           o.done = SD.race.done; o.time = +SD.race.time.toFixed(1); o.finished = SD.cars.filter(c => c.finished).length; o.hazEnd = window.__mine().length;
@@ -95,7 +95,7 @@ with sync_playwright() as p:
           c.s = S.s - 25; c.th = S.weak.sg * (S.A - .02); c.vs = 70; c.vl = 0; c.psi = 0; c.on = true; c.lane = S.weak.sg * (S.A + .3); SD.simulate(1.2); o.rammed = !t.alive; c.lane = .24; c.th = 0;
           SD.simulate(7); const n0 = window.__mine().length; o.debris = n0;
           for (const h of window.__mine().slice()) SD.emit('explosion', h.pos.clone(), 6, null); o.afterBoom = window.__mine().length;
-          const t2 = SD.targets.find(x => x.alive && x.ds.side === 0) || SD.targets.find(x => x.alive); SD.dsCollapse(t2); SD.simulate(8); o.debris2 = window.__mine().length; SD.simulate(34); o.sunk = window.__mine().length;
+          const t2 = SD.targets.find(x => x.alive && x.ds.side === 0) || SD.targets.find(x => x.alive); SD.dsCollapse(t2); SD.simulate(8); const d2 = window.__mine(); o.debris2 = d2.length; SD.simulate(34); o.sunk = window.__mine().filter(h => d2.includes(h)).length; /* only this collapse: rivals may drop other structures meanwhile */
           for (let k = 0; k < 4; k++) { SD.setupRace(1, 7); SD.simulate(2); SD.targets.forEach((x, i) => { if (i % 2 === k % 2) SD.emit('explosion', x.pos.clone(), 12, null); }); SD.simulate(5); }
           o.nan = window.__nan(); const n = SD.targets.length; SD.loadTrack(SD.cfg.track); SD.setupRace(1, 7);
           o.reload = SD.targets.length === n && SD.targets.every(x => x.alive) && window.__mine().length === 0 && SD.hazards.length === 0; return o; }''')
