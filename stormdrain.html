@@ -1255,7 +1255,7 @@ SD.setupRace = (humans, ai, demo) => {
     c.active = k < n; c.mesh.visible = c.fx.trail.visible = c.active; if (!c.active) return;
     const slot = k < humans ? n - humans + k : k - humans, back = 10 + slot * 7;
     c.human = k < humans; c.player = c.human ? k : -1; c.auto = false; c.name = c.human ? 'P' + (k + 1) : AI_NAMES[k - humans]; c.light = c.human ? playerLights[k] : null;
-    c.lane = (slot % 2 ? 1 : -1) * .24; place(c, track.len - back, demo ? 60 : 0, c.lane); c.total = demo ? 0 : -back;
+    c.lane = (slot % 2 ? 1 : -1) * Math.min(.24, 3.9 / track.R[0]); /* about 3.9 m off centre, also on wide flat sections */ place(c, track.len - back, demo ? 60 : 0, c.lane); c.total = demo ? 0 : -back;
     c.lap = demo ? 1 : 0; c.lapT = 0; c.last = 0; c.best = 0; c.place = slot + 1; c.finished = false; c.finishT = 0; c.item = null;
     c.boost = 1; c.surge = 0; c.drag = 0; c.power = c.human ? 1 : .93 + (7 - slot) * .012; c.steer = 0; Object.assign(c.input, { steer: 0, gas: 0, brake: 0, boost: false, fire: false });
     SD.cars.push(c);
@@ -1280,7 +1280,7 @@ function raceStep(dt) {
    Contract: on every 'drive' event fill car.input for each car that is not human, or is human with car.auto set (finished, attract).
    Three layers, all in track space (s along, th around):
    1. aiBuild (on 'track'): per-sample tables from track.K/A/R. Lip limits with look-ahead, an inside line and a banked line through bends,
-      roof zones in closed pipe, a speed cap and boost zones. Nothing is specific to one track.
+      roof zones in closed pipe, a speed cap, jump tests for crests and boost zones. Nothing is specific to one track.
    2. aiPlan (20 Hz per car, staggered): scores candidate th lanes (line preference, cars ahead and alongside, hazards, pickups, support)
       and keeps the cheapest as an offset from the driver's own line. Also sets rubber-band power and decides when to fire.
    3. SD.aiDrive (120 Hz): pursuit steering toward the lane with feed-forward for track bend and gravity, lip guard, boost bursts,
@@ -1303,11 +1303,12 @@ const aiCrew = [
   { name: 'SUMP LORD', pace: .004, late: .006, wob: .006, line: -.3, roof: 1, bias: 0, aggr: .5, defend: .2, block: 8, bStart: .55, bChunk: .3, wait0: 2, react: .2, hoard: 10, pick: 7, margin: 11, kp: 5 },
   { name: 'WET SIGNAL', pace: .012, late: 0, wob: .028, line: 0, roof: .5, bias: -.12, aggr: .7, defend: 0, block: 6, bStart: .6, bChunk: .5, wait0: 1, react: .18, hoard: 0, pick: 16, margin: 10, kp: 6 }];
 const aiPilot = { name: 'AUTO', pace: 0, late: 0, wob: 0, line: .6, roof: 0, bias: 0, aggr: .5, defend: 0, block: 8, bStart: .45, bChunk: .25, wait0: 1, react: .2, hoard: 6, pick: 8, margin: 12, kp: 5 };
-// per difficulty: base power, power shed per band when ahead of the best human, power gained when behind, share of the boost regen they spend
-const aiLevels = [{ pow: .93, ahead: .06, behind: .015, use: .45 }, { pow: .98, ahead: .035, behind: .035, use: .8 }, { pow: .985, ahead: .02, behind: .05, use: 1 }];
+// per difficulty: base power, power shed per band when ahead of the best human, power gained when behind, share of the boost regen they spend,
+// and mercy: seconds a human is left alone by every AI weapon after being hit or shot at
+const aiLevels = [{ pow: .93, ahead: .06, behind: .015, use: .45, mercy: 25 }, { pow: .98, ahead: .035, behind: .035, use: .8, mercy: 10 }, { pow: .985, ahead: .02, behind: .05, use: 1, mercy: 4 }];
 const aiCand = new Float32Array(24), aiOm = new Uint8Array(8), aiOt = new Float32Array(8), aiOu = new Float32Array(8), aiOg = new Float32Array(8), aiOv = new Float32Array(8);
 const AI_HZ = 12, aiHt = new Float32Array(AI_HZ), aiHf = new Float32Array(AI_HZ), aiHr = new Float32Array(AI_HZ), aiHd = new Float32Array(AI_HZ), aiHs = new Float32Array(AI_HZ);
-const aiU = V(), aiRt = V(), aiFw = V();
+const aiU = V(), aiRt = V(), aiFw = V(), aiGhost = newCar(99);
 const aiRef = new Float64Array(1); // rubber-band reference total, in a typed slot so the write every step cannot allocate
 let aiTk = null, aiTick = 0, aiRefOn = false;
 const aiWrap = x => x - 2 * PI * Math.floor((x + PI) / (2 * PI));
@@ -1322,7 +1323,7 @@ function aiSmooth(src, tmp, n, r, passes) { // circular box filter, in place
 }
 function aiBuild(tr) {
   const n = tr.n, ds = tr.ds, f = () => new Float32Array(n), b = V();
-  const kn = f(), kb = f(), gn = f(), gb = f(), lim = f(), inn = f(), bank = f(), roof = f(), vcap = f(), bm = f(), bw = f(), calm = new Uint8Array(n), ks = f(), kq = f(), tmp = f();
+  const kn = f(), kb = f(), gn = f(), gb = f(), lim = f(), inn = f(), bank = f(), roof = f(), vcap = f(), bm = f(), bw = f(), crest = f(), calm = new Uint8Array(n), jump = new Uint8Array(n), ks = f(), kq = f(), tmp = f();
   // curvature and gravity resolved on the cross-section axes. Support at angle th and speed v is
   // (gn + v2 kn) cos th - (gb + v2 kb) sin th + grip, so each sample has one best-supported angle and a safe arc around it.
   for (let i = 0; i < n; i++) { b.crossVectors(tr.T[i], tr.N[i]); kn[i] = tr.K[i].dot(tr.N[i]); kb[i] = tr.K[i].dot(b); gn[i] = -G.dot(tr.N[i]); gb[i] = -G.dot(b); }
@@ -1334,9 +1335,22 @@ function aiBuild(tr) {
   const brake = () => { for (let k = 2 * n - 1; k >= 0; k--) { const i = k % n, j = (i + 1) % n; vcap[i] = Math.min(vcap[i], Math.sqrt(vcap[j] * vcap[j] + 2 * 36 * ds)); } };
   for (let i = 0; i < n; i++) {
     let v = 150; for (; v > 24; v -= 2) if (v * Math.abs(kq[i]) * (1 - ASSIST) <= .8 * lerp(2.1, 1.05, Math.min(1, v / 100))) break;
-    if (kn[i] < 0) v = Math.min(v, Math.sqrt((Math.max(0, gn[i]) + GRIP_MAX - AI_SUP - 6) / -kn[i]));
-    vcap[i] = v;
+    vcap[i] = v; crest[i] = kn[i] < 0 ? Math.min(150, Math.sqrt((Math.max(0, gn[i]) + GRIP_MAX - AI_SUP - 6) / -kn[i])) : 150;
   }
+  // crests that would throw a car: stay glued (crest speed), unless a driverless test car launched from three lanes at every speed up to the
+  // top lands back on the track cleanly. Then it is a jump: no cap, and no support rules from the approach to the landing.
+  let i0 = 0; while (i0 < n && crest[i0] < 140) i0++;
+  for (let q = 0; q < n && i0 < n; q++) {
+    const a = (i0 + q) % n; if (crest[a] >= 140 || crest[(a + n - 1) % n] < 140) continue;
+    let e = 0, lo = 150, okV = 0, land = 0; while (e < n && (crest[(a + e) % n] < 140 || crest[(a + e + 12) % n] < 140)) { lo = Math.min(lo, crest[(a + e) % n]); e++; }
+    for (let v = 70; v <= 130; v += 15) {
+      if (v <= lo) { okV = v; continue; }
+      let ok = true; for (let ln = -1; ln <= 1 && ok; ln++) { const r = aiJumpTest(tr, a, e, v, ln * .6 * Math.max(0, Math.min(lim[a], 1.2))); if (r < 0) ok = false; else land = Math.max(land, r); }
+      if (!ok) break; okV = v;
+    }
+    if (okV > lo) for (let k = -16; k < land + 12; k++) { const j = (a + k + n) % n; if (okV >= 130) { crest[j] = 150; jump[j] = 1; } else if (k >= 0 && k < e) crest[j] = Math.max(crest[j], okV); }
+  }
+  for (let i = 0; i < n; i++) vcap[i] = Math.min(vcap[i], crest[i]);
   brake();
   // support band: the arc that keeps AI_SUP of support at the speed expected there, pulled in early so it can be reached in time.
   // Where the band closes up (wall to wall esses) the speed cap comes down until it opens.
@@ -1344,7 +1358,7 @@ function aiBuild(tr) {
     let prev = 0, bad = 0;
     for (let i = 0; i < n; i++) {
       const v = Math.min(vcap[i], 128), v2 = v * v, sa = gn[i] + v2 * kn[i], sb = -(gb[i] + v2 * kb[i]), x = (AI_SUP - Math.min(GRIP_K * v2, GRIP_MAX)) / (Math.hypot(sa, sb) + 1e-6);
-      if (x <= -1) { bm[i] = -9; bw[i] = 9; continue; }
+      if (x <= -1 || jump[i]) { bm[i] = -9; bw[i] = 9; continue; }
       let c0 = Math.atan2(sb, sa); c0 += 2 * PI * Math.round((prev - c0) / (2 * PI)); prev = c0;
       const w = x >= 1 ? 0 : Math.acos(x); bm[i] = c0 - w; bw[i] = c0 + w; // low and high edge for now
     }
@@ -1363,8 +1377,23 @@ function aiBuild(tr) {
   aiSmooth(inn, tmp, n, 6, 2); aiSmooth(bank, tmp, n, 8, 2);
   const win = Math.round(160 / ds);
   for (let i = 0; i < n; i++) { let ok = 1; for (let k = 0; k < win; k += 4) if (vcap[(i + k) % n] < 134) { ok = 0; break; } calm[i] = ok; }
-  aiTk = { src: tr, n, ds, kn, kb, gn, gb, lim, inn, bank, roof, vcap, bm, bw, calm };
+  aiTk = { src: tr, n, ds, kn, kb, gn, gb, lim, inn, bank, roof, vcap, bm, bw, calm, jump };
   for (let i = 0; i < n; i++) { inn[i] = aiBand(inn[i], i); bank[i] = aiBand(bank[i], i); } // the lines themselves stay where there is support
+}
+// Drive the real physics with no driver over the crest that starts at sample a (e samples long) at speed v from lane th.
+// Returns how many samples past a it touched down, or -1 if it was lost, flew too long, came down on a lip, or landed out of shape.
+function aiJumpTest(tr, a, e, v, th) {
+  const g = aiGhost, inp = g.input, lock = SD.locked; SD.locked = false;
+  place(g, a * tr.ds - 45, v, th); g.tele = false; g.power = 1; g.boost = 1; g.surge = g.drag = 0; inp.steer = 0; inp.gas = 1; inp.brake = 0; inp.boost = v > 95; inp.fire = false;
+  let air = 0, flew = false, down = 0, land = -1, res = 0;
+  for (let k = 0; k < 120 * 7; k++) {
+    stepCar(g, STEP); if (g.tele) { res = -1; break; }
+    if (!g.on) { flew = true; down = 0; if ((air += STEP) > 2.6) { res = -1; break; } }
+    else if (flew) { if (land < 0 || down === 0) { land = mod(g.i - a, tr.n); if (tr.A[g.i] < PI - .02 && Math.abs(g.th) > tr.A[g.i] - 1.5 / tr.R[g.i]) { res = -1; break; } } if ((down += STEP) > .5) break; }
+    else if (mod(g.i - a, tr.n) > e + 16 && mod(g.i - a, tr.n) < tr.n / 2) break;
+  }
+  SD.locked = lock;
+  return res < 0 ? -1 : !flew ? 0 : Math.abs(g.psi) < .7 && g.vs > .55 * v ? land : -1;
 }
 // nearest angle to t inside the support band at sample i
 function aiBand(t, i) { const w = aiTk.bw[i]; if (w > 8) return t; const m = aiTk.bm[i], d = aiWrap(t - m); return Math.abs(d) <= w ? t : m + (d < 0 ? -w : w); }
@@ -1373,7 +1402,7 @@ SD.aiTable = () => aiTk; // read-only view of the per-track tables, for tests an
 
 function aiInit(c) {
   return c.ai = { p: aiPilot, off: 0, side: 1, bias: 0, day: 0, ph: 0, per: .2, react: .2, stuck: 0, lift: 0, bOn: false, bFloor: 0, bud: 1,
-    item: null, kind: 0, hold: 0, wait: 0, fire: false, gA: 1e9, gB: -1e9, cA: null, cB: null, dN: 1e9, hitT: -9 };
+    item: null, kind: 0, hold: 0, wait: 0, fire: false, gA: 1e9, gB: -1e9, cA: null, cB: null, dN: 1e9, dH: 1e9, gH: 1e9, hitT: -99, aimT: -99 };
 }
 // the driver's own line at sample i: inside or banked through bends, plus the ceiling for roof riders where the pipe stays closed
 function aiPref(a, i) {
@@ -1400,6 +1429,8 @@ function aiKind(id) {
   const it = SD.items && SD.items[id], hint = it && (it.kind || it.ai);
   return hint && aiKindOf(('' + hint).toLowerCase()) || aiKindOf((id + ' ' + (it && it.name || '')).toLowerCase());
 }
+// a car that is no use as a target right now: shielded, just hit (immune for about 2 s), or a human still inside the level's mercy window
+function aiSpare(o, t, mercy) { const b = o.ai; return o.shield > 0 || !!b && (t - b.hitT < 2.2 || o.human && t - Math.max(b.hitT, b.aimT) < mercy); }
 SD.on('hit', victim => { if (victim && victim.ai && SD.race) victim.ai.hitT = SD.race.time; }); // weapons module: victim is immune for about 2 s
 
 SD.on('raceSetup', R => {
@@ -1410,7 +1441,7 @@ SD.on('raceSetup', R => {
     if (!c.human) c.name = p.name;
     a.bias = c.human ? 0 : p.bias + (rn() - .5) * .06; a.day = (rn() - .5) * .05; a.ph = rn() * 2 * PI; a.per = 2 * PI / (22 + rn() * 20); a.react = p.react * (.6 + rn() * .8);
     a.side = c.th < 0 ? -1 : 1; a.off = c.th - aiPref(a, c.i); a.stuck = 0; a.lift = 0; a.bOn = false; a.bFloor = 0; a.bud = 1;
-    a.item = null; a.kind = 0; a.hold = 0; a.wait = 0; a.fire = false; a.gA = 1e9; a.gB = -1e9; a.cA = a.cB = null; a.dN = 1e9; a.hitT = -9;
+    a.item = null; a.kind = 0; a.hold = 0; a.wait = 0; a.fire = false; a.gA = 1e9; a.gB = -1e9; a.cA = a.cB = null; a.dN = a.dH = a.gH = 1e9; a.hitT = -99; a.aimT = 0; // aimT 0: every human starts the race inside the mercy window
   }
 });
 
@@ -1418,16 +1449,17 @@ function aiPlan(c, a, i) {
   const tk = aiTk, p = a.p, n = tk.n, len = track.len, half = len / 2, v = Math.max(c.vs, 1), R = track.R[i], th = c.th, race = SD.race;
   const look = Math.round(clamp(v * .6, 10, 70) / tk.ds), iL = (i + look) % n, iM = (i + (look >> 1)) % n, L = Math.min(tk.lim[i], tk.lim[iL]), free = L >= PI, pref = aiPref(a, i), cars = SD.cars, hz = SD.hazards, pk = SD.pickups;
   const v2 = v * v, grip = Math.min(GRIP_K * v2, GRIP_MAX), a0 = tk.gn[i] + v2 * tk.kn[i], b0 = -(tk.gb[i] + v2 * tk.kb[i]), a1 = tk.gn[iL] + v2 * tk.kn[iL], b1 = -(tk.gb[iL] + v2 * tk.kb[iL]);
-  const lineW = clamp((v - 15) / 45, .05, 1);
+  const mercy = aiLevels[SD.cfg.difficulty === 0 ? 0 : SD.cfg.difficulty === 2 ? 2 : 1].mercy, lineW = clamp((v - 15) / 45, .05, 1), flying = tk.jump[i] || tk.jump[iL];
   if (Math.abs(th) > 1.2) a.side = th < 0 ? -1 : 1;
 
   // the other cars, classified once: 1 ahead and in reach, 2 alongside, 3 closing from behind (worth covering)
-  let no = 0; a.gA = 1e9; a.gB = -1e9; a.cA = a.cB = null; a.dN = 1e9;
+  let no = 0; a.gA = 1e9; a.gB = -1e9; a.cA = a.cB = null; a.dN = a.dH = a.gH = 1e9;
   for (let k = 0; k < cars.length; k++) {
     const o = cars[k]; if (o === c) continue;
     const g = mod(o.s - c.s + half, len) - half, cv = c.vs - o.vs;
     if (g > 0 && g < a.gA) { a.gA = g; a.cA = o; } else if (g <= 0 && g > a.gB) { a.gB = g; a.cB = o; }
-    if (!o.finished && !(o.shield > 0) && !(o.ai && race.time - o.ai.hitT < 2.2)) { const d2 = c.pos.distanceToSquared(o.pos); if (d2 < a.dN) a.dN = d2; } // nearest car a blast would hurt
+    if (o.human && !o.finished && g <= 0 && -g < a.gH) a.gH = -g;
+    if (!o.finished) { const d2 = c.pos.distanceToSquared(o.pos); if (!aiSpare(o, race.time, mercy)) { if (d2 < a.dN) a.dN = d2; } else if (o.human && d2 < a.dH) a.dH = d2; } // nearest car a blast would hurt, nearest human it must not
     if (!o.on) continue;
     let md = 0, u = 0;
     if (Math.abs(g) < 5.5) { md = 2; u = 1; }
@@ -1443,29 +1475,39 @@ function aiPlan(c, a, i) {
     aiHt[nh] = ht; aiHs[nh] = Math.max(0, g - 4 - .3 * v) * .12; aiHf[nh] = Math.max(0, g + 4) * .26; aiHr[nh] = (h.r || 2) + 3; aiHd[nh] = aiPref(a, (i + Math.round(Math.max(g, 0) / tk.ds)) % n) - pref; nh++;
   }
 
-  // candidate lanes: evenly round the pipe or across the channel, the driver's own line, the current plan, and a pickup if one is cheap
+  // candidate lanes: evenly round the pipe or across the channel, the driver's own line, the current plan, and a pickup or speed pad if one is cheap
   let m = 0;
   if (free) for (let k = 0; k < 16; k++) aiCand[m++] = -PI + k * PI / 8;
   else { const w = Math.max(L, .05); for (let k = 0; k < 9; k++) aiCand[m++] = -w + k * w / 4; }
   aiCand[m++] = free ? aiWrap(pref) : clamp(pref, -L, L);
   const keep = m; aiCand[m++] = free ? aiWrap(pref + a.off) : clamp(pref + a.off, -L, L);
-  let pkOn = false;
+  let pkK = -1, pdK = -1;
   if (pk && !c.item && !c.finished) {
     let best = p.pick;
     for (let k = 0; k < pk.length; k++) {
       const q = pk[k]; if (!q || q.on === false) continue; const qt = +q.th; if (qt !== qt || (!free && Math.abs(qt) > L)) continue;
       const g = mod(q.s - c.s + half, len) - half; if (!(g >= 6 && g <= 12 + v * 1.3) || Math.abs(aiDel(qt, th, free)) * R > g * .22 + 2) continue;
-      const d = Math.abs(aiDel(qt, pref, free)) * R; if (d < best) { best = d; aiCand[m] = qt; pkOn = true; }
+      const d = Math.abs(aiDel(qt, pref, free)) * R; if (d < best) { best = d; aiCand[m] = qt; pkK = m; }
     }
-    if (pkOn) m++;
+    if (pkK >= 0) m++;
+  }
+  const pads = track.pads; // speed pads (track module): worth a bigger detour than a pickup, pointless while already surging
+  if (pads && !(c.surge > .4) && !c.finished) {
+    let best = p.pick * 1.5 + 4;
+    for (let k = 0; k < pads.length; k++) {
+      const q = pads[k], qt = q.th; if (!free && Math.abs(qt) > L) continue;
+      const g = mod(q.s - c.s + half, len) - half; if (!(g >= 3 && g <= 12 + v * 1.3) || Math.abs(aiDel(qt, th, free)) * R > g * .22 + 2) continue;
+      const d = Math.abs(aiDel(qt, pref, free)) * R; if (d < best) { best = d; aiCand[m] = qt; pdK = m; }
+    }
+    if (pdK >= 0) m++;
   }
 
   let bestK = keep, bestC = 1e9;
   for (let k = 0; k < m; k++) {
     const t = aiCand[k], dP = aiDel(t, pref, free) * R, dM = aiDel(t, th, free) * R, ct = Math.cos(t), st = Math.sin(t);
-    let cost = lineW * dP * dP / 64 + Math.abs(dM) * .03 - (k === keep ? .5 : 0) - (pkOn && k === m - 1 ? 2.5 : 0);
+    let cost = lineW * dP * dP / 64 + Math.abs(dM) * .03 - (k === keep ? .5 : 0) - (k === pkK ? 2.5 : k === pdK ? 3 : 0);
     if (dM * c.vl < 0 && Math.abs(dM) > 1.5) cost += Math.abs(c.vl) * .1; // changing your mind mid-move costs time
-    const sup = Math.min(a0 * ct + b0 * st, a1 * ct + b1 * st) + grip; if (sup < p.margin) cost += 40 + p.margin - sup;
+    const sup = Math.min(a0 * ct + b0 * st, a1 * ct + b1 * st) + grip; if (sup < p.margin && !flying) cost += 40 + p.margin - sup;
     if (tk.bw[iL] < 8) { const x = Math.abs(aiWrap(t - tk.bm[iL])) - tk.bw[iL]; if (x > 0) cost += 40 + 20 * x; }
     if (tk.bw[iM] < 8) { const x = Math.abs(aiWrap(t - tk.bm[iM])) - tk.bw[iM]; if (x > 0) cost += 40 + 20 * x; }
     for (let j = 0; j < no; j++) {
@@ -1499,16 +1541,21 @@ function aiPlan(c, a, i) {
   if (c.item && !c.finished && !SD.locked) {
     const dtp = AI_PLAN * STEP, kd = a.kind, warn = c.warn > 0, over = a.hold > p.hoard, A = a.cA, B = a.cB; a.hold += dtp;
     const gA = A && !A.finished ? a.gA : 1e9, gB = B && !B.finished ? -a.gB : 1e9, latB = B ? Math.abs(aiDel(B.th, th, free)) * R : 99;
-    const fresh = A && (A.shield > 0 || A.ai && race.time - A.ai.hitT < 2.2); // shielded or just hit: a shot now is wasted
+    const spA = !!A && aiSpare(A, race.time, mercy), spB = !!B && aiSpare(B, race.time, mercy);
     let go = false;
-    if (kd === 1) go = gA > 6 && gA < 300 && !fresh && (gA < 120 || over || A.place <= 3);
+    if (kd === 1) go = gA > 6 && gA < 300 && !spA && (gA < 120 || over || A.place <= 3);
     else if (kd === 2) go = c.vs < 70 || tk.calm[i] > 0 && !c.boosting && (c.boost < .5 || gA < 40 || over);
     else if (kd === 3) go = warn || over && (gB < 40 || gA < 40) || a.hold > p.hoard + 6;
-    else if (kd === 4) go = gB > 5 && gB < 40 && latB < 6 || over && gB < 150;
-    else if (kd === 5) go = a.dN < 26 * 26 || warn && c.warn < .35;
+    else if (kd === 4) go = !spB && (B && B.human ? mercy < 20 : a.gH > mercy * 10) && (gB > 5 && gB < 40 && latB < 6 || over && gB < 150); // easy: nobody mines a human. All levels: no mine left in a human's path meant for someone else
+    else if (kd === 5) go = a.dN < 26 * 26 && a.dH > 34 * 34 || warn && c.warn < .35;
     else go = warn || gA < 90 || gB < 30 || a.hold > 5;
     if (kd === 5 && warn && c.warn < .35) a.wait = 0; // no time to dither
-    if ((a.wait -= dtp) <= 0 && (go || a.hold > p.hoard + (kd === 5 ? 25 : 12))) { a.fire = true; a.wait = .6; } // never sit on an item for ever: it blocks the next pickup
+    // never sit on an item for ever (it blocks the next pickup), but do not dump it on someone who is being spared
+    if (!go && a.hold > p.hoard + (kd === 5 ? 25 : 12)) go = kd === 1 ? !spA || a.hold > 40 : kd === 4 ? !spB && a.gH > mercy * 10 || a.hold > 40 : kd === 5 ? a.dH > 34 * 34 : true;
+    if ((a.wait -= dtp) <= 0 && go) {
+      a.fire = true; a.wait = .6;
+      if (kd === 1 && A && A.human && A.ai) A.ai.aimT = race.time; else if (kd === 4 && B && B.human && B.ai && gB < 60) B.ai.aimT = race.time;
+    }
   }
 }
 
@@ -1532,8 +1579,10 @@ SD.aiDrive = (c, dt) => {
   const sp = Math.abs(c.vF), th = c.th, R = track.R[i], Ld = clamp(sp * .45, 14, 55), iL = (i + Math.round(Ld / tk.ds)) % n;
   const L = Math.min(tk.lim[i], tk.lim[iL]), free = L >= PI, v2 = sp * sp, grip = Math.min(GRIP_K * v2, GRIP_MAX);
   let tT = aiBand(aiBand(aiPref(a, iL) + a.off, iL), i), e;
-  tT = aiSafe(tT, tk.gn[iL] + v2 * tk.kn[iL], -(tk.gb[iL] + v2 * tk.kb[iL]), grip, p.margin);
-  tT = aiSafe(tT, tk.gn[i] + v2 * tk.kn[i], -(tk.gb[i] + v2 * tk.kb[i]), grip, p.margin);
+  if (!tk.jump[i] && !tk.jump[iL]) {
+    tT = aiSafe(tT, tk.gn[iL] + v2 * tk.kn[iL], -(tk.gb[iL] + v2 * tk.kb[iL]), grip, p.margin);
+    tT = aiSafe(tT, tk.gn[i] + v2 * tk.kn[i], -(tk.gb[i] + v2 * tk.kb[i]), grip, p.margin);
+  }
   if (free) e = aiWrap(tT - th);
   else if (Math.abs(th) > L) e = (th < 0 ? -1 : 1) * (L - .04) - th; // above the limit with a lip coming: come down on this side
   else e = clamp(aiWrap(tT), -L, L) - th;
