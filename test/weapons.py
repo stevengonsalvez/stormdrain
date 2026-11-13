@@ -62,7 +62,7 @@ with sync_playwright() as p:
             print(json.dumps(K), 'n %d min %.2f mean %.2f max %.2f | off-loop min %.2f mean %.2f max %.2f | siphon' % (len(cs), min(cs), sum(cs) / len(cs), max(cs), min(hi), sum(hi) / len(hi), max(hi)), lo)
         b.close(); sys.exit(0)
     print('pickups')
-    r = pg.evaluate('''() => { const SD = window.__sd, P = SD.pickups, len = SD.track.len, rows = [];
+    r = pg.evaluate('''() => { const SD = window.__sd, P = SD.pickups.filter(p => !p.br), len = SD.track.len, rows = []; // rows on the main track: a route bait (p.br) is a single, counted apart
       for (const p of P) { const l = rows[rows.length - 1]; if (l && Math.abs(l.s - p.s) < 1e-6) l.th.push(+p.th.toFixed(2)); else rows.push({ s: p.s, th: [+p.th.toFixed(2)], A: +SD.track.at(p.s, SD.track.mk()).A.toFixed(2) }); }
       const gaps = rows.map((r, i) => (rows[(i + 1) % rows.length].s - r.s + len) % len);
       return { len, n: P.length, rows: rows.map(r => Math.round(r.s) + ' A' + r.A + ' [' + r.th + ']'), gaps: gaps.map(Math.round), sizes: rows.map(r => r.th.length), wall: P.filter(p => Math.abs(p.th) > 1.4).length, shape: Object.keys(P[0]).join(','), items: Object.entries(SD.items).map(e => e[0] + '=' + e[1].name) }; }''')
@@ -183,7 +183,7 @@ with sync_playwright() as p:
           T.race(); T.all(true); let nan = false; for (let t = 0; t < 60; t++) { SD.simulate(1); if (T.bad()) nan = true; } o.nan = nan; o.pickups = T.ev.pickup.length; o.fired = T.ev.fire.length; o.mid = SD.wp.stats();
           SD.loadTrack(i0); o.back = SD.wp.stats(); T.race(); SD.simulate(20); if (T.bad()) o.nan = true; T.all(false); SD.trackDefs.length = i1; return o; }''')
         print(json.dumps(r)); check(all(300 <= g <= 500 for g in r['gaps']) and r['finite'] and r['wall'] >= 2, 'pickups rebuilt for the new track', r['gaps'])
-        check(not r['nan'] and r['fired'] > 0, 'racing and firing on it works', r['fired']); z = r['back']; check(z['eels'] == 0 and z['mines'] == 0 and z['hazards'] == 0 and z['pickups'] == 30, 'switching back resets', z)
+        check(not r['nan'] and r['fired'] > 0, 'racing and firing on it works', r['fired']); z = r['back']; check(z['eels'] == 0 and z['mines'] == 0 and z['hazards'] == 0 and z['pickups'] == 32, 'switching back resets', z)  # 30 in rows and 2 route baits
     fatal = pg.evaluate('()=>document.querySelector("#fatal").hidden ? "" : document.querySelector("#fatal").textContent')
     print('fatal:', fatal or 'none'); print('\n'.join(logs[:20]) or 'no console errors'); b.close()
     print('FAILED: ' + '; '.join(fails) if fails else 'ALL CHECKS PASSED')

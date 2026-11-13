@@ -32,8 +32,8 @@ const wpPN = 72, wpPk = SD.pickups = []; let wpSoft = new Uint8Array(1); // wpSo
 const wpLamp = new T3.InstancedMesh(new T3.OctahedronGeometry(1), new T3.MeshBasicMaterial({ color: new T3.Color(3.4, 1.7, .35) }), wpPN);
 const wpDock = new T3.InstancedMesh(new T3.RingGeometry(1.2, 1.55, 6), new T3.MeshBasicMaterial({ color: new T3.Color(.3, 2.2, 2.4), transparent: true, blending: T3.AdditiveBlending, depthWrite: false, side: T3.DoubleSide }), wpPN);
 for (const m of [wpLamp, wpDock]) { m.instanceMatrix.setUsage(T3.DynamicDrawUsage); m.frustumCulled = false; m.count = 0; scene.add(m); }
-function wpPickupAt(tr, s, th) {
-  const f = tr.at(s, wpFr), c = Math.cos(th), sn = Math.sin(th), p = { s, th, on: true, t: 0, pop: 1, ph: (s * .37 + th * 1.9) % 6.283, pos: V(), base: V(), n: V(), tn: f.t.clone(), lt: V() };
+function wpPickupAt(tr, s, th, sMain) { // tr is the main track or a spur (then s is metres along the spur and sMain where that falls on the main track)
+  const f = tr.at(s, wpFr), c = Math.cos(th), sn = Math.sin(th), p = { s: sMain === undefined ? s : sMain, br: sMain === undefined ? 0 : tr.k + 1, th, on: true, t: 0, pop: 1, ph: (s * .37 + th * 1.9) % 6.283, pos: V(), base: V(), n: V(), tn: f.t.clone(), lt: V() };
   p.n.copy(f.n).multiplyScalar(c).addScaledVector(f.b, -sn); p.lt.copy(f.n).multiplyScalar(sn).addScaledVector(f.b, c);
   tr.toWorld(s, th, 1.4, p.pos); tr.toWorld(s, th, .1, p.base); return p;
 }
@@ -48,6 +48,7 @@ function wpBuild(tr) { // deterministic per track: a row of 3 or 4 every 300 to 
     else { n = 3; th0 = PI - .5; dth = .5; } // ceiling arc
     for (let k = 0; k < n; k++) wpPk.push(wpPickupAt(tr, s, mod(th0 + k * dth + PI, 2 * PI) - PI));
   }
+  for (const sp of tr.spurs || []) { const b = sp.def.bait; if (b && wpPk.length < wpPN) wpPk.push(wpPickupAt(sp, b[0], b[1], sp.sOf(b[0]))); } // bait: one pickup inside each alternate route that asks for it
   wpLamp.count = wpDock.count = wpPk.length;
   // a car hit on the way into a loop keeps enough speed to finish it: mark every sample with steep or inverted floor in the next 260 m
   const look = Math.round(260 / tr.ds); wpSoft = new Uint8Array(tr.n); let run = 0;
