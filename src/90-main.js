@@ -42,13 +42,13 @@ function updateCam(v, dt) { // chase camera: up follows the surface under the ca
     v.camF.lerp(tA, 1 - Math.exp(-6 * dt)).normalize(); camR.crossVectors(v.camF, v.camU).normalize();
     if (v.camU.dot(c.n) < -.9) v.camU.addScaledVector(camR, .08);
     v.camU.lerp(c.n, 1 - Math.exp(-5 * dt)).normalize();
-    v.fov += (66 + 24 * Math.min(1, sp01) + (bo ? 9 : 0) - v.fov) * Math.min(1, dt * 4); v.shake *= Math.exp(-6 * dt);
+    v.fov += (62 + 20 * Math.min(1, sp01) + (bo ? 8 : 0) - v.fov) * Math.min(1, dt * 4); v.shake *= Math.exp(-6 * dt);
   }
   tB.copy(v.camF); if (v.orbit) tB.applyAxisAngle(v.camU, Math.sin(SD.time * .21) * 2.4);
-  const dist = 10 + sp01 * 2.6 + (bo ? 1.2 : 0), sh = reduced || SD.state === 'paused' ? 0 : v.shake * .5 + (bo ? .05 : 0) + sp01 * sp01 * .03;
-  cam.position.copy(c.pos).addScaledVector(tB, -dist).addScaledVector(v.camU, 3.7);
+  const dist = 6.6 + sp01 * 2.2 + (bo ? 1 : 0), sh = reduced || SD.state === 'paused' ? 0 : v.shake * .5 + (bo ? .05 : 0) + sp01 * sp01 * .03;
+  cam.position.copy(c.pos).addScaledVector(tB, -dist).addScaledVector(v.camU, 2.7);
   cam.position.x += (Math.random() - .5) * sh; cam.position.y += (Math.random() - .5) * sh; cam.position.z += (Math.random() - .5) * sh;
-  cam.up.copy(v.camU); cam.lookAt(look.copy(c.pos).addScaledVector(tB, 12).addScaledVector(v.camU, 1.4)); cam.fov = v.fov; cam.updateProjectionMatrix();
+  cam.up.copy(v.camU); cam.lookAt(look.copy(c.pos).addScaledVector(tB, 12).addScaledVector(v.camU, 1.2)); cam.fov = v.fov * (cam.aspect > 2.4 ? .74 : 1); cam.updateProjectionMatrix(); // letterbox views (2 players) would otherwise see a fisheye strip
   return sp01;
 }
 function renderView(v, dt) { // scene to HDR target, bright pass, two blur rounds, composite into this view's screen rect
