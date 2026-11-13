@@ -54,7 +54,7 @@ function updateCam(v, dt) { // chase camera: up follows the surface under the ca
 function renderView(v, dt) { // scene to HDR target, bright pass, two blur rounds, composite into this view's screen rect
   const c = v.car, sp01 = updateCam(v, dt), open = track.A[c.i] < 2.6 ? 1 : 0;
   if (SD.state !== 'paused') placeRain(v, open, dt);
-  const fl = flash * open * SD.env.flash; hemi.intensity = SD.env.hemiI + fl * 3.2; scene.background.copy(FOG).lerp(FLASH, fl * .6); scene.fog.color.copy(scene.background);
+  const fl = flash * open * SD.env.storm; hemi.intensity = SD.env.hemiI + fl * 3.2; scene.background.copy(FOG).lerp(FLASH, fl * .6); scene.fog.color.copy(scene.background);
   SD.emit('view', v, dt);
   renderer.setRenderTarget(rtScene); renderer.render(scene, v.cam);
   mBright.uniforms.t.value = rtScene.texture; pass(mBright, rtA);
@@ -79,7 +79,7 @@ function frame(now) {
     flash *= Math.exp(-(flash > .5 ? 22 : 5) * dt);
     for (const c of SD.cars) {
       const hit = Math.max(c.impact * .03, c.scrape * .01);
-      if (hit > 0) { burst(c, c.impact > 0 ? 28 : 12, c.impact > 0 ? 10 : 8, 3, 1.4, .3); for (const v of SD.views) if (v.car === c && !v.spectate) { v.shake = Math.min(1.2, v.shake + hit); if (live) SD.sfx('thump', hit * 1.6); } c.impact = c.scrape = 0; }
+      if (hit > 0) { burst(c, c.impact > 0 ? 28 : 12, c.impact > 0 ? 10 : 8, 3, 1.4, .3); for (const v of SD.views) if (v.car === c && !v.spectate) { v.shake = Math.min(1.2, v.shake + hit); if (live) SD.sfx('thump', hit * 1.6, c.pos); } c.impact = c.scrape = 0; }
       animCar(c, dt);
     }
     updateParticles(dt); SD.emit('frame', dt);
