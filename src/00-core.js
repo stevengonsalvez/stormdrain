@@ -25,7 +25,7 @@ scene.background = FOG.clone(); scene.fog = new T3.FogExp2(FOG.getHex(), .0014);
 const hemi = new T3.HemisphereLight(0x6d94a6, 0x141a1e, 1.15); scene.add(hemi);
 const moon = new T3.DirectionalLight(0x8fb4ff, .95); moon.position.set(-.4, 1, .3); scene.add(moon);
 // per-track look: colours come from `def.theme` (applied by tkTheme in 10-track.js). A theme may also carry these, which the main loop reads every frame.
-const ENV0 = { hemiI: 1.15, rain: 1, storm: 1, exposure: 1.1, bloom: .9 };
+const ENV0 = { fog: 0x0a1519, flash: 0x5d7f96, sky: 0x6d94a6, ground: 0x141a1e, moon: 0x8fb4ff, moonI: .95, moonDir: [-.4, 1, .3], density: .0014, hemiI: 1.15, rain: 1, storm: 1, exposure: 1.1, bloom: .9 };
 SD.env = ENV0; SD.on('track', t => { SD.env = { ...ENV0, ...t.def.theme }; });
 
 function canvasTex(w, h, draw) { const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h); const t = new T3.CanvasTexture(c); t.wrapS = t.wrapT = T3.RepeatWrapping; t.anisotropy = 8; return t; }
