@@ -267,7 +267,7 @@ body { background: var(--ink); color: var(--mist); overflow: hidden; font-family
     <div class="m-title">
       <div class="m-grid">
         <div class="m-head">
-          <div class="m-eyebrow"><b>BUILD 0.6</b><span id="m-info">Outfall 9</span></div>
+          <div class="m-eyebrow"><b>BUILD 0.7</b><span id="m-info">Outfall 9</span></div>
           <div class="m-hazard"></div>
           <h1 class="m-word">STORMDRAIN</h1>
           <p class="m-premise">The flood tunnels under the drowned city run dry for six hours a night. Hold your speed and the ceiling is road.</p>
@@ -335,7 +335,7 @@ scene.background = FOG.clone(); scene.fog = new T3.FogExp2(FOG.getHex(), .0014);
 const hemi = new T3.HemisphereLight(0x6d94a6, 0x141a1e, 1.15); scene.add(hemi);
 const moon = new T3.DirectionalLight(0x8fb4ff, .95); moon.position.set(-.4, 1, .3); scene.add(moon);
 // per-track look: colours come from `def.theme` (applied by tkTheme in 10-track.js). A theme may also carry these, which the main loop reads every frame.
-const ENV0 = { hemiI: 1.15, rain: 1, storm: 1, exposure: 1.1, bloom: .9 };
+const ENV0 = { fog: 0x0a1519, flash: 0x5d7f96, sky: 0x6d94a6, ground: 0x141a1e, moon: 0x8fb4ff, moonI: .95, moonDir: [-.4, 1, .3], density: .0014, hemiI: 1.15, rain: 1, storm: 1, exposure: 1.1, bloom: .9 };
 SD.env = ENV0; SD.on('track', t => { SD.env = { ...ENV0, ...t.def.theme }; });
 
 function canvasTex(w, h, draw) { const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h); const t = new T3.CanvasTexture(c); t.wrapS = t.wrapT = T3.RepeatWrapping; t.anisotropy = 8; return t; }
@@ -739,106 +739,348 @@ SD.on('frame', () => {
   L.instanceColor.needsUpdate = true;
 });
 /* ================= car =================
-   Jet-turbine belt runner. Twin tread pods, afterburner nacelle, gimballed cockpit ball that stays upright.
-   Symmetric top to bottom so either side runs: cyan fins deploy when the original top is up, sodium fins when inverted.
-   Nothing fixed reaches past ride height. Model forward is +Z. */
-const PX = 1.5, BLEN = 3.5, RF = .5, RR = .76, BW = 1.0;
-function buildCar(sc) {
-  const g = new T3.Group(), box = new T3.BoxGeometry(1, 1, 1), fx = { phase: 0, dT: 1, dB: 0, burst: 0 };
-  const std = (color, rough, metal, em, ei) => new T3.MeshStandardMaterial({ color, roughness: rough, metalness: metal, emissive: em || 0, emissiveIntensity: ei || 0, side: T3.DoubleSide });
-  const hot = (r, gr, b) => new T3.MeshBasicMaterial({ color: new T3.Color(r, gr, b), side: T3.DoubleSide });
-  const glowy = (r, gr, b, op) => new T3.MeshBasicMaterial({ color: new T3.Color(r, gr, b), transparent: true, opacity: op, blending: T3.AdditiveBlending, depthWrite: false, side: T3.DoubleSide });
-  const rubber = std(0x0b0d0f, .9, 0), steel = std(0x56646c, .28, .85), gun = std(0x1c2328, .45, .7);
-  const CY = hot(sc.a[0], sc.a[1], sc.a[2]), SO = hot(sc.b[0], sc.b[1], sc.b[2]), WH = hot(1.3, 1.6, 1.7);
-  const add = (geo, mat, x, y, z, sx, sy, sz, par) => { const m = new T3.Mesh(geo, mat); m.position.set(x, y, z); if (sx) m.scale.set(sx, sy, sz); (par || g).add(m); return m; };
-  const cyl = (rFront, rBack, h, seg, open) => { const c = new T3.CylinderGeometry(rFront, rBack, h, seg, 1, !!open); c.rotateX(PI / 2); return c; };
-  const ring = (r, t) => new T3.TorusGeometry(r, t, 8, 32);
-  const coneBack = (r, h) => { const c = new T3.ConeGeometry(r, h, 12, 1, true); c.rotateX(-PI / 2); c.translate(0, 0, -h / 2); return c; }; // base at z=0, tip at -h
-
-  // belt path around a small front drum and a big rear drum: [y, z, ny, nz, distance]
-  const path = fx.path = [];
-  { const al = Math.asin((RR - RF) / BLEN), a0 = PI / 2 - al, K = 14;
-    for (let k = 0; k <= K; k++) { const a = -a0 + 2 * a0 * k / K; path.push([RF * Math.sin(a), BLEN / 2 + RF * Math.cos(a), Math.sin(a), Math.cos(a)]); }
-    for (let k = 0; k <= K; k++) { const a = a0 + (2 * PI - 2 * a0) * k / K; path.push([RR * Math.sin(a), -BLEN / 2 + RR * Math.cos(a), Math.sin(a), Math.cos(a)]); }
-    path.push(path[0].slice()); let d = 0; path.forEach((p, i) => { if (i) d += Math.hypot(p[0] - path[i - 1][0], p[1] - path[i - 1][1]); p[4] = d; }); fx.per = d; }
-  const strip = (w, lift) => { const pos = [], nor = [], idx = []; path.forEach((p, i) => { for (const sx of [-1, 1]) { pos.push(sx * w / 2, p[0] + p[2] * lift, p[1] + p[3] * lift); nor.push(0, p[2], p[3]); } if (i) { const a = i * 2 - 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); } }); const ge = new T3.BufferGeometry(); ge.setAttribute('position', new T3.Float32BufferAttribute(pos, 3)); ge.setAttribute('normal', new T3.Float32BufferAttribute(nor, 3)); ge.setIndex(idx); return ge; };
-  const sideShape = new T3.Shape(); path.forEach((p, i) => i ? sideShape.lineTo(p[1], p[0]) : sideShape.moveTo(p[1], p[0]));
-  const sideGeo = new T3.ShapeGeometry(sideShape); sideGeo.rotateY(-PI / 2);
-  const hubF = ring(.3, .045), hubR = ring(.52, .05); hubF.rotateY(PI / 2); hubR.rotateY(PI / 2);
-  const liv = canvasTex(256, 64, (c, w, h) => { c.fillStyle = '#0c1012'; c.fillRect(0, 0, w, h); c.fillStyle = '#ff9a2e'; for (let x = -20; x < 90; x += 22) { c.beginPath(); c.moveTo(x, h); c.lineTo(x + 30, 0); c.lineTo(x + 41, 0); c.lineTo(x + 11, h); c.fill(); } c.fillStyle = '#0c1012'; c.fillRect(98, 0, 160, h); c.fillStyle = '#d5e2e4'; c.font = '400 50px "Saira Stencil One", Impact, sans-serif'; c.textBaseline = 'middle'; c.fillText(sc.num, 106, 35); c.font = '11px "Share Tech Mono", monospace'; c.fillStyle = '#35e0e6'; c.fillText('OUTFALL AUTH.', 170, 22); c.fillText('BELT RUNNER', 170, 42); });
-  liv.encoding = T3.sRGBEncoding; const livMat = new T3.MeshBasicMaterial({ map: liv });
-  fx.glow = hot(sc.a[0], sc.a[1], sc.a[2]); fx.hubs = []; fx.colA = new T3.Color(sc.a[0], sc.a[1], sc.a[2]).multiplyScalar(.7); fx.colB = new T3.Color(sc.b[0], sc.b[1], sc.b[2]).multiplyScalar(.8);
-  for (const sx of [-1, 1]) {
-    const pod = new T3.Group(); pod.position.x = sx * PX; g.add(pod);
-    add(strip(BW, 0), rubber, 0, 0, 0, 0, 0, 0, pod); add(strip(.14, .02), fx.glow, 0, 0, 0, 0, 0, 0, pod);
-    for (const o of [-1, 1]) add(sideGeo, gun, o * BW * .48, 0, 0, 0, 0, 0, pod);
-    add(hubF, WH, sx * BW * .5, 0, BLEN / 2, 0, 0, 0, pod); add(hubR, WH, sx * BW * .5, 0, -BLEN / 2, 0, 0, 0, pod);
-    for (const [z, r] of [[BLEN / 2, .3], [-BLEN / 2, .52]]) { const sp = new T3.Group(); sp.position.set(sx * BW * .5, 0, z); pod.add(sp); sp.userData.live = true; fx.hubs.push(sp); for (let k = 0; k < 3; k++) add(box, steel, 0, 0, 0, .05, r * 2, .07, sp).rotation.x = k * PI / 3; }
-    add(box, livMat, sx * (BW * .5 + .02), 0, -.1, .04, .5, 1.7, pod);
-    add(new T3.CircleGeometry(.16, 10), WH, 0, 0, BLEN / 2 + RF + .01, 0, 0, 0, pod);
-  }
-  // moving cleats: both pods share one set of instance matrices
-  const NC = 26, cm = new T3.MeshBasicMaterial(), c1 = fx.cleats = new T3.InstancedMesh(box, cm, NC), c2 = new T3.InstancedMesh(box, cm, NC);
-  for (let k = 0; k < NC; k++) { c1.setMatrixAt(k, new T3.Matrix4()); c1.setColorAt(k, k % 4 ? new T3.Color(.06, .07, .08) : new T3.Color(sc.a[0] * .45, sc.a[1] * .45, sc.a[2] * .45)); }
-  c1.position.x = PX; c2.position.x = -PX; c2.instanceMatrix = c1.instanceMatrix; c2.instanceColor = c1.instanceColor; c1.frustumCulled = c2.frustumCulled = false; g.add(c1, c2);
-
-  // turbine nacelle, intake fan, flared afterburner
-  add(cyl(.5, .56, 3.0, 20), steel, 0, 0, -.45);
-  for (const z of [-1.35, -1.6]) add(ring(.585, .03), SO, 0, 0, z);
-  add(box, CY, 0, .55, -.3, .16, .04, 2.0); add(box, SO, 0, -.55, -.3, .16, .04, 2.0);
-  add(ring(.5, .07), CY, 0, 0, 1.05);
-  fx.fan = new T3.Group(); fx.fan.userData.live = true; fx.fan.position.z = 1.02; g.add(fx.fan);
-  for (let k = 0; k < 8; k++) { const b = add(box, steel, 0, 0, 0, .09, .4, .04, fx.fan); b.rotation.z = k * PI / 4; b.translateY(.26); b.rotateY(.5); }
-  add(cyl(0, .17, .45, 10), SO, 0, 0, 1.2);
-  add(cyl(.5, .68, .75, 14, true), gun, 0, 0, -2.3); add(ring(.66, .03), SO, 0, 0, -2.67);
-  fx.burn = hot(2, 1, .3); add(new T3.CircleGeometry(.5, 16), fx.burn, 0, 0, -2.0).rotation.y = PI;
-  fx.flames = [[.46, 3.4, [3, 1.2, .25], .3], [.32, 2.4, [3, 2, .8], .45], [.17, 1.5, [1.6, 2.8, 3], .8]].map(([r, h, c, op]) => add(coneBack(r, h), glowy(c[0], c[1], c[2], op), 0, 0, -2.1));
-  fx.diamonds = [0, 1, 2, 3].map(k => add(new T3.SphereGeometry(.2 - k * .03, 8, 6), glowy(3, 2.6, 1.6, .9), 0, 0, -2.9 - k * .75));
-  // zoomie exhaust stacks, four a side, firing in sequence
-  fx.pipes = []; const zAx = V(0, 0, 1), zNeg = V(0, 0, -1), pipeG = cyl(.07, .08, .45, 8), puffG = coneBack(.1, .7);
-  for (const sx of [-1, 1]) for (let k = 0; k < 4; k++) {
-    const dir = V(sx * .62, 0, -.78).normalize(), bx = sx * .5, bz = .55 - k * .42;
-    add(pipeG, steel, bx + dir.x * .2, 0, bz + dir.z * .2).quaternion.setFromUnitVectors(zAx, dir);
-    const f = add(puffG, glowy(3, 1.4, .3, .8), bx + dir.x * .43, 0, bz + dir.z * .43); f.quaternion.setFromUnitVectors(zNeg, dir); fx.pipes.push(f);
-  }
-  // gyro halo spinning round the engine
-  fx.halo = new T3.Group(); fx.halo.userData.live = true; fx.halo.position.z = -.75; g.add(fx.halo); add(ring(.69, .035), steel, 0, 0, 0, 0, 0, 0, fx.halo);
-  for (let k = 0; k < 6; k++) add(box, k % 2 ? CY : SO, Math.cos(k * PI / 3) * .69, Math.sin(k * PI / 3) * .69, 0, .13, .13, .2, fx.halo);
-  for (const sx of [-1, 1]) for (const z of [.45, -1.25]) add(box, gun, sx * .78, 0, z, .62, .12, .34).rotation.y = sx * .3;
-  // cockpit ball on an axle between the pod noses: rotates to keep the pilot's head and whip aerial on the open side
-  add(box, steel, 0, 0, 1.9, 2.1, .09, .14);
-  fx.cab = new T3.Group(); fx.cab.userData.live = true; fx.cab.position.z = 1.9; g.add(fx.cab);
-  add(new T3.SphereGeometry(.47, 22, 16), std(0x08161c, .06, .95, 0x0c4450, .9), 0, 0, 0, 0, 0, 0, fx.cab); add(ring(.58, .04), steel, 0, 0, 0, 0, 0, 0, fx.cab);
-  add(new T3.SphereGeometry(.2, 12, 10), std(0xc8690f, .3, .4, 0xff8a1e, .5), 0, .4, .05, 0, 0, 0, fx.cab);
-  add(box, new T3.MeshBasicMaterial({ color: 0x05080a }), 0, .42, .2, .26, .09, .12, fx.cab);
-  add(box, steel, 0, 1.0, -.2, .025, 1.1, .025, fx.cab); fx.beacon = hot(3, .4, .3); add(new T3.SphereGeometry(.07, 8, 6), fx.beacon, 0, 1.58, -.2, 0, 0, 0, fx.cab);
-  // deployable tail fins with a bridging wing, one set per side of the car
-  const fs = new T3.Shape(); fs.moveTo(-.5, 0); fs.lineTo(-2.3, 0); fs.lineTo(-3.15, 1.9); fs.lineTo(-2.55, 1.9); fs.lineTo(-.5, 0);
-  const finG = new T3.ExtrudeGeometry(fs, { depth: .07, bevelEnabled: false }); finG.rotateY(-PI / 2); finG.translate(.035, 0, 0);
-  const finSet = mat => { const s = new T3.Group(); s.userData.live = true;
-    for (const sx of [-1, 1]) { const f = new T3.Group(); f.position.x = sx * PX; f.rotation.z = -sx * .22; s.add(f); add(finG, gun, 0, 0, 0, 0, 0, 0, f); add(box, mat, 0, .95, -2.74, .1, 2.08, .07, f).rotation.x = -.42; }
-    add(box, gun, 0, 1.78, -2.85, 4.0, .07, .6, s); add(box, mat, 0, 1.78, -3.17, 4.0, .05, .05, s); g.add(s); return s; };
-  fx.finT = finSet(CY); fx.finB = finSet(SO); fx.finB.scale.y = -1;
-  // forward-swept side scythes
-  const ss = new T3.Shape(); ss.moveTo(PX + .5, -1.3); ss.lineTo(PX + 1.45, .6); ss.lineTo(PX + 1.6, 1.6); ss.lineTo(PX + 1.1, .8); ss.lineTo(PX + .5, .1); ss.lineTo(PX + .5, -1.3);
-  const scG = new T3.ExtrudeGeometry(ss, { depth: .06, bevelEnabled: false }); scG.rotateX(PI / 2); scG.translate(0, .03, 0);
-  for (const sx of [-1, 1]) { add(scG, gun, 0, 0, 0, sx, 1, 1); add(box, WH, sx * (PX + .975), 0, -.35, .05, .07, 2.13).rotation.y = sx * .463; add(new T3.SphereGeometry(.08, 8, 6), WH, sx * (PX + 1.6), 0, 1.6); }
-  // static arcs from scythe tips to rear hubs and off the halo
-  fx.arcEnds = [[V(PX + 1.6, 0, 1.6), V(PX + .5, 0, -1.75)], [V(-PX - 1.6, 0, 1.6), V(-PX - .5, 0, -1.75)], [V(.72, 0, -.75), V(1.0, .35, -.75)], [V(-.72, 0, -.75), V(-1.0, -.35, -.75)]];
-  fx.arcPos = new Float32Array(4 * 7 * 6); const ag = new T3.BufferGeometry(); ag.setAttribute('position', new T3.BufferAttribute(fx.arcPos, 3));
-  fx.arcs = new T3.LineSegments(ag, new T3.LineBasicMaterial({ color: new T3.Color(2.5, 4, 4.2), transparent: true, blending: T3.AdditiveBlending, depthWrite: false })); fx.arcs.frustumCulled = false; g.add(fx.arcs);
-  // headlight beams
-  const beamG = new T3.ConeGeometry(1.7, 18, 14, 1, true); beamG.rotateX(-PI / 2); beamG.translate(0, 0, 9);
-  const beamM = glowy(.5, .7, .75, .012); for (const sx of [-1, 1]) add(beamG, beamM, sx * PX, 0, 2.3);
-  for (const m of [...fx.flames, ...fx.diamonds, ...fx.pipes]) m.userData.live = true;
-  for (const l of [fx.fan, fx.halo, fx.cab, fx.finT, fx.finB, ...fx.hubs]) bake(l);
-  bake(g); makeTrail(fx); scene.add(g); return { g, fx };
+   Double-sided endurance prototype. The body is mirrored top to bottom: each face has its own glazed canopy, aero
+   and active wing, so the car races on whichever side it lands on. Tyres stand a few centimetres proud of both
+   faces through open-topped arches. Model forward is +Z, +X is the car's left when upright. The visual rig rides
+   H - RF from the physics origin towards the surface so the tyres touch down.
+   Everything is built once as a template and cloned per car; only paint, tail lights and brake discs are per car.
+   Draw calls per car: paint, parts, glass, tail lights, discs, 4 wheels, 2 wings, seat, flame, trail. */
+const PX = .88, BLEN = 2.88, RF = .5, RR = .5, BW = .36; // half track, wheelbase, wheel radii, tyre width
+const carZF = 1.46, carZR = -1.42, carZT = -2.42, carRA = .55, carUIN = .6; // axles, tail, arch radius, arch inner wall (fraction of half width)
+const carCZ = .28, carCA = .4, carCLF = .8, carCLR = .9, carCN = 2.4, carCP = .462; // canopy footprint (centre, half width, front and rear length, squareness) and peak
+const carSM = 1.56, carKX = 204.8, carKY = 448 / 3.12; // livery unwrap: half span in metres, pixels per metre along and across
+const carSS = (a, b, x) => { x = clamp((x - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); };
+function carSpline(p) { // smooth curve through [x, y] knots
+  const n = p.length, m = p.map((k, i) => { const a = p[Math.max(0, i - 1)], b = p[Math.min(n - 1, i + 1)]; return (b[1] - a[1]) / (b[0] - a[0]); });
+  return x => {
+    if (x <= p[0][0]) return p[0][1]; if (x >= p[n - 1][0]) return p[n - 1][1]; let i = 0; while (p[i + 1][0] < x) i++;
+    const d = p[i + 1][0] - p[i][0], t = (x - p[i][0]) / d, t2 = t * t, t3 = t2 * t;
+    return (2 * t3 - 3 * t2 + 1) * p[i][1] + (t3 - 2 * t2 + t) * d * m[i] + (3 * t2 - 2 * t3) * p[i + 1][1] + (t3 - t2) * d * m[i + 1];
+  };
 }
-// merge every static mesh under root into one mesh per material (skips nodes flagged userData.live): about 50 draw calls per car instead of 170
+
+/* ---- body shape: half width along the car, and the height of one face above the centre plane ---- */
+const carWS = carSpline([[-2.42, 1.04], [-2, 1.1], [-1.42, 1.12], [-.95, 1.11], [-.68, 1.03], [-.45, .97], [.45, .97], [.7, 1], [.95, 1.08], [1.46, 1.09], [1.9, 1.07]]);
+const carWid = z => z > 1.9 ? 1.07 * Math.pow(Math.max(0, 1 - Math.pow((z - 1.9) / .52, 2.4)), 1 / 2.4) : carWS(z);
+const carDeck = carSpline([[-2.42, .19], [-1.9, .23], [-1, .24], [0, .23], [1, .18], [1.6, .14], [2.2, .1], [2.42, .08]]);
+const carCtrH = carSpline([[-2.42, .22], [-2, .28], [-1.3, .35], [-.7, .39], [-.3, .31], [.6, .27], [1.1, .25], [1.6, .21], [2.2, .14], [2.42, .11]]);
+const carCtrW = carSpline([[-2.42, .2], [-1.5, .26], [-.7, .4], [0, .52], [.8, .5], [1.3, .4], [2, .32], [2.42, .28]]);
+const carOutH = carSpline([[-2.42, .25], [-2.1, .33], [-1.42, .44], [-.95, .41], [-.6, .3], [-.3, .25], [.35, .25], [.7, .32], [1, .41], [1.46, .44], [1.9, .4], [2.2, .3], [2.42, .2]]);
+function carHgt(x, z, noEdge) { // nose keel, cockpit surround and spine down the middle, fender pontoons outboard, channels between
+  const w = carWid(z) || 1e-6, a = Math.abs(x), u = Math.min(1, a / w), d = carDeck(z), c = carCtrW(z);
+  let h = d + (carCtrH(z) - d) * (1 - carSS(c * .7, c * 1.15, a)) + (carOutH(z) - d) * carSS(.53, .61, u);
+  if (z > 2.25) h *= Math.sqrt(Math.max(0, 1 - ((z - 2.25) / .17) ** 2));
+  return noEdge || u < .84 ? h : h * Math.pow(Math.max(0, 1 - Math.pow((u - .84) / .16, 3)), 1 / 3);
+}
+const carCnp = (x, z) => { const d = z - carCZ; return Math.pow(Math.pow(Math.abs(x) / carCA, carCN) + Math.pow(Math.abs(d) / (d > 0 ? carCLF : carCLR), carCN), 1 / carCN); }; // 1 on the canopy footprint edge
+const carRim = a => { const c = Math.cos(a), s = Math.sin(a), e = 2 / carCN; return [carCA * Math.sign(c) * Math.pow(Math.abs(c), e), (s > 0 ? carCLF : carCLR) * Math.sign(s) * Math.pow(Math.abs(s), e)]; };
+const carGlassY = (x, z) => { const f = carCnp(x, z); if (f < 1e-4) return carCP; const e = carHgt(x / f, carCZ + (z - carCZ) / f); return e - .012 + (carCP - e) * Math.pow(Math.max(0, 1 - Math.pow(Math.min(1, f), 2.3)), .6); };
+
+/* ---- parts atlas: one texture set shared by every car for tyres, rims, carbon, grilles, lamps and the driver ---- */
+const carSwatch = [ // colour, roughness, metalness, emissive
+  ['#6a6f77', .34, .85, 0], ['#22252a', .36, .9, 0], ['#b01218', .4, .25, 0], ['#0d0e10', .8, 0, 0], ['#8b9198', .3, .95, 0], ['#ffffff', .3, 0, 1], ['#cfe2ff', .3, 0, 1], ['#1b2742', .85, 0, 0],
+  ['#e8eaed', .22, 0, 0], ['#06080b', .08, .7, 0], ['#e2261c', .5, .1, 0], ['#9a7426', .34, 1, 0], ['#050607', .95, 0, 0], ['#d4202a', .3, .85, 0], ['#3a3e44', .14, 1, 0], ['#15171a', .4, .3, 0]];
+// 0 rim silver, 1 rim dark, 2 caliper, 3 rubber trim, 4 steel, 5 LED, 6 running light, 7 race suit, 8 helmet, 9 visor, 10 tow red, 11 gold foil, 12 arch liner, 13 wheel nut, 14 dark chrome, 15 satin carbon
+const carSw = n => [(n % 16 + .5) / 16, 1 - (672 + (n >> 4) * 64) / 1024];
+const carTV = y => 1 - y / 1024;
+const carFONT_N = '"Saira Stencil One", Impact, "Arial Black", sans-serif', carFONT_T = '"Saira Condensed", "Arial Narrow", Arial, sans-serif';
+function carAtlasDraw(c, m) { // m: 0 colour, 1 roughness in G and metalness in B, 2 emissive
+  const f = (col, r, me, em) => { c.fillStyle = m === 0 ? col : m === 1 ? `rgb(0,${Math.round(r * 255)},${Math.round(me * 255)})` : em ? '#fff' : '#000'; };
+  c.setTransform(1, 0, 0, 1, 0, 0); f('#000', 1, 0); c.fillRect(0, 0, 1024, 1024);
+  f('#17181a', .92, 0); c.fillRect(0, 0, 1024, 128); // wet tread: three ribs and chevron drains
+  f('#030304', 1, 0); for (const y of [34, 64, 94]) c.fillRect(0, y - 4, 1024, 8);
+  if (m === 0) { c.strokeStyle = '#030304'; c.lineWidth = 9; c.beginPath(); for (let x = -64; x < 1100; x += 128) { c.moveTo(x, 64); c.lineTo(x + 78, 0); c.moveTo(x, 64); c.lineTo(x + 78, 128); } c.stroke(); }
+  f('#0f1012', .7, 0); c.fillRect(0, 128, 1024, 96); // sidewall
+  if (m === 0) { for (const x of [40, 552]) { c.fillStyle = '#d4d6d9'; c.font = '700 58px ' + carFONT_T; c.textBaseline = 'middle'; c.fillText('SKARN', x, 170); c.fillStyle = '#e8b21e'; c.font = '600 24px ' + carFONT_T; c.fillText('WET-R  32/71 R18', x + 190, 172); }
+    c.fillStyle = '#e8b21e'; c.fillRect(0, 204, 1024, 4); c.fillStyle = '#1b1c1f'; c.fillRect(0, 132, 1024, 5); }
+  f('#030405', .6, .1); c.fillRect(0, 224, 1024, 128); // grille mesh
+  if (m === 0) { c.strokeStyle = '#23272c'; c.lineWidth = 2.2; c.beginPath(); for (let x = -128; x < 1024; x += 16) { c.moveTo(x, 224); c.lineTo(x + 128, 352); c.moveTo(x + 128, 224); c.lineTo(x, 352); } c.stroke(); }
+  if (m === 0) { const gr = c.createLinearGradient(0, 0, 1024, 0); [[0, '#8d9299'], [.35, '#a8946a'], [.58, '#8a5a3c'], [.72, '#6b4a86'], [.88, '#2c5aa6'], [1, '#191b1f']].forEach(s => gr.addColorStop(s[0], s[1])); c.fillStyle = gr; } else f('#000', .28, 1);
+  c.fillRect(0, 352, 1024, 32); // exhaust heat stain
+  f('#0b0c0e', .3, .35); c.fillRect(0, 384, 512, 256); // carbon twill
+  if (m === 0) for (let y = 384; y < 640; y += 6) for (let x = 0; x < 512; x += 6) { const k = ((x + y - 384) / 6) % 4; c.fillStyle = k < 2 ? '#15171a' : '#0a0b0d'; c.fillRect(x, y, 6, 6); }
+  f('#e9ebee', .2, 0); c.fillRect(512, 384, 256, 128); // helmet: visor faces u = .25
+  f('#05070a', .06, .8); c.beginPath(); c.ellipse(576, 452, 40, 17, 0, 0, 7); c.fill();
+  if (m === 0) { c.fillStyle = '#d81e2c'; c.fillRect(568, 384, 16, 46); c.fillRect(512, 492, 256, 10); c.fillStyle = '#15171a'; c.fillRect(556, 384, 8, 46); c.fillRect(588, 384, 8, 46); }
+  carSwatch.forEach((s, n) => { f(s[0], s[1], s[2], s[3]); c.fillRect(n % 16 * 64, 640 + (n >> 4) * 64, 64, 64); });
+}
+const carAtlas = [0, 1, 2].map(m => { const t = canvasTex(1024, 1024, c => carAtlasDraw(c, m)); if (m !== 1) t.encoding = T3.sRGBEncoding; return t; });
+const carPart = new T3.MeshStandardMaterial({ map: carAtlas[0], roughnessMap: carAtlas[1], metalnessMap: carAtlas[1], emissiveMap: carAtlas[2], emissive: 0xffffff, emissiveIntensity: 1.7, envMapIntensity: .55 });
+const carGlass = new T3.MeshPhysicalMaterial({ color: 0x04070a, metalness: 0, roughness: .07, transmission: .5, transparent: true, depthWrite: false, envMapIntensity: .75 }); // dark tint that lets the reflections through at full strength
+const carFlameMat = new T3.MeshBasicMaterial({ vertexColors: true, transparent: true, blending: T3.AdditiveBlending, depthWrite: false, side: T3.DoubleSide });
+const carEnvMats = [carPart, carGlass], carRedraw = [];
+// The player's point light travels with the car. From the chase camera it sits in mirror position on every glossy panel and burns the
+// clearcoat out to white, so the car's own materials leave point lights out and take their light from sun, sky and the reflection map.
+const carNoPoint = m => { m.onBeforeCompile = s => { s.fragmentShader = s.fragmentShader.replace('#include <lights_fragment_begin>', T3.ShaderChunk.lights_fragment_begin.replace('( NUM_POINT_LIGHTS > 0 ) && defined( RE_Direct )', '0')); }; return m; };
+carNoPoint(carPart); carNoPoint(carGlass);
+
+/* ---- reflections: a tiny scene built from the track environment, prefiltered once per track load ---- */
+const carPmrem = new T3.PMREMGenerator(renderer), carEnvScene = new T3.Scene(); let carEnv = null;
+function carMakeEnv() {
+  const e = SD.env, S = carEnvScene, sky = new T3.Color(e.fog), hor = new T3.Color(e.sky), gnd = new T3.Color(e.ground), col = new T3.Color();
+  const dark = 1 - carSS(.05, .3, sky.r * .3 + sky.g * .6 + sky.b * .1);
+  while (S.children.length) { const o = S.children[0]; S.remove(o); o.geometry.dispose(); o.material.dispose(); }
+  const card = (geo, r, g, b, x, y, z) => { const m = new T3.Mesh(geo, new T3.MeshBasicMaterial({ color: new T3.Color(r, g, b), side: T3.DoubleSide })); m.position.set(x, y, z); m.lookAt(0, 0, 0); S.add(m); };
+  const dome = new T3.SphereGeometry(60, 24, 16), dp = dome.attributes.position, dc = new Float32Array(dp.count * 3);
+  hor.multiplyScalar(lerp(1.25, .3, dark));
+  for (let i = 0; i < dp.count; i++) { const t = dp.getY(i) / 60; if (t < 0) col.copy(gnd).lerp(hor, Math.pow(1 + t, 6)); else col.copy(sky).lerp(hor, Math.pow(1 - t, 3)); dc[i * 3] = col.r; dc[i * 3 + 1] = col.g; dc[i * 3 + 2] = col.b; }
+  dome.setAttribute('color', new T3.BufferAttribute(dc, 3)); S.add(new T3.Mesh(dome, new T3.MeshBasicMaterial({ vertexColors: true, side: T3.BackSide })));
+  const sun = new T3.Color(e.moon).multiplyScalar(e.moonI * lerp(7, 1.6, dark)), sd = V(e.moonDir[0], e.moonDir[1], e.moonDir[2]).normalize().multiplyScalar(50);
+  card(new T3.CircleGeometry(lerp(5, 9, dark), 16), sun.r, sun.g, sun.b, sd.x, sd.y, sd.z);
+  if (dark > .05) { // night: the tunnel's cyan and sodium strips plus a few cold work lamps, so paint and glass have something to catch
+    const bar = new T3.PlaneGeometry(70, 1.6), lamp = new T3.PlaneGeometry(9, 5), k = dark;
+    card(bar, .3 * 1.3 * k, 2.6 * 1.3 * k, 2.8 * 1.3 * k, -22, 26, 0); card(bar, 3.2 * 1.3 * k, 1.5 * 1.3 * k, .3 * 1.3 * k, 22, 26, 0);
+    for (let i = 0; i < 5; i++) { const a = i * 1.257 + .4; card(lamp, 1.2 * k, 1.4 * k, 1.5 * k, Math.cos(a) * 40, 16 + (i % 2) * 14, Math.sin(a) * 40); }
+    for (let i = 0; i < 8; i++) { const a = i * .785; card(new T3.PlaneGeometry(3, 1.2), 2 * k, 1 * k, .25 * k, Math.cos(a) * 45, 3, Math.sin(a) * 45); }
+  }
+  const rt = carPmrem.fromScene(S, .03); if (carEnv) carEnv.dispose(); carEnv = rt;
+  // the lights differ a lot between tracks: scale the car's albedo so full light lands just under the bloom threshold
+  const hs = new T3.Color(e.sky), sc = new T3.Color(e.moon), gain = clamp(.8 / (e.hemiI * Math.max(hs.r, hs.g, hs.b) + e.moonI * Math.max(sc.r, sc.g, sc.b)), .2, 1);
+  for (const m of carEnvMats) { m.envMap = rt.texture; if (m !== carGlass) m.color.setScalar(gain); m.needsUpdate = true; }
+}
+SD.on('track', carMakeEnv);
+
+/* ---- livery: one canvas per scheme. Rows 0..447 are the top face seen from above with the nose to the right, 448..895 the bottom face
+   the same way round, 896.. the wing graphics and a carbon tile. Panel lines are shared with the normal map so they catch the light. ---- */
+const carFace = (c, f) => c.setTransform(carKX, 0, 0, carKY, 512, f * 448 + 224); // draw in metres: x along the car, y across
+const carAt = (c, f, z, t, rot) => { const cs = Math.cos(rot) * .01, sn = Math.sin(rot) * .01; c.setTransform(carKX * cs, carKY * sn, -carKX * sn, carKY * cs, 512 + z * carKX, f * 448 + 224 + t * carKY); }; // draw a decal in centimetres
+function carPanels(c, hm) { // shut lines, ducts, vents and lamp lenses. hm: paint heights (white flush, black deep) instead of ink
+  const ink = a => hm ? '#000' : `rgba(3,4,5,${a})`; c.lineJoin = c.lineCap = 'round';
+  const L = (p, close, w) => { c.beginPath(); p.forEach((q, i) => i ? c.lineTo(q[0], q[1]) : c.moveTo(q[0], q[1])); if (close) c.closePath(); c.lineWidth = (w || 1) * (hm ? .013 : .007); c.strokeStyle = ink(.75); c.stroke(); };
+  const fill = (p, col) => { c.beginPath(); p.forEach((q, i) => i ? c.lineTo(q[0], q[1]) : c.moveTo(q[0], q[1])); c.closePath(); c.fillStyle = col; c.fill(); };
+  L([[1.05, -.46], [1.9, -.35], [2.24, -.22], [2.24, .22], [1.9, .35], [1.05, .46]], true); // bonnet
+  L([[-.7, -.54], [-2.27, -.45], [-2.27, .45], [-.7, .54]], true); L([[-2.29, -1.56], [-2.29, 1.56]]); L([[2.31, -1], [2.31, 1]]); // engine cover, tail and nose joints
+  for (const sg of [-1, 1]) {
+    L([[.8, sg * .56], [.8, sg * 1.3], [-.4, sg * 1.3], [-.4, sg * .62], [.1, sg * .54]], true); // door
+    for (const za of [carZF, carZR]) { L([[za + .74, sg * 1.56], [za + .74, sg * .61], [za - .74, sg * .61], [za - .74, sg * 1.56]]); // fender clip
+      for (let k = 0; k < 5; k++) { const z = za - .44 - k * .055; fill([[z, sg * .7], [z - .022, sg * .7], [z - .022, sg * 1], [z, sg * 1]], ink(.9)); } } // louvres behind each arch
+    for (const z0 of [1.52, -.98]) { const t0 = sg * (z0 > 0 ? .19 : .33), gr = c.createLinearGradient(z0, 0, z0 - .36, 0); gr.addColorStop(0, hm ? '#fff' : 'rgba(0,0,0,0)'); gr.addColorStop(1, hm ? '#000' : 'rgba(0,0,0,.92)'); // NACA ducts: shallow at the tip, deep at the mouth
+      c.beginPath(); c.moveTo(z0, t0 - .012); c.bezierCurveTo(z0 - .2, t0 - .02, z0 - .26, t0 - .075, z0 - .36, t0 - .075); c.lineTo(z0 - .36, t0 + .075); c.bezierCurveTo(z0 - .26, t0 + .075, z0 - .2, t0 + .02, z0, t0 + .012); c.closePath(); c.fillStyle = gr; c.fill(); c.lineWidth = hm ? .01 : .005; c.strokeStyle = ink(.6); c.stroke(); }
+    for (const z0 of [.86, -.5]) { const p = [[z0, sg * 1.04], [z0 - .36, sg * 1.04], [z0 - .36, sg * 1.4], [z0, sg * 1.4]]; fill(p, hm ? '#555' : '#040506'); // side intake and fender outlet, meshed
+      if (!hm) { c.save(); c.beginPath(); p.forEach((q, i) => i ? c.lineTo(q[0], q[1]) : c.moveTo(q[0], q[1])); c.clip(); c.lineWidth = .006; c.strokeStyle = '#3a3f45'; c.beginPath(); for (let k = -30; k < 30; k++) { c.moveTo(z0 + k * .035, sg * 1.04); c.lineTo(z0 + k * .035 - .4, sg * 1.44); c.moveTo(z0 + k * .035 - .76, sg * 1.04); c.lineTo(z0 + k * .035 - .36, sg * 1.44); } c.stroke(); c.restore(); } L(p, true); }
+    for (let k = 0; k < 6; k++) { const z = -1.3 - k * .1; fill([[z, sg * .44], [z - .03, sg * .44], [z - .05, sg * .6], [z - .02, sg * .6]], ink(.9)); } // engine cover slots
+    fill([[1.98, sg * .58], [2.26, sg * .5], [2.33, sg * .66], [2.17, sg * .97], [1.98, sg * 1.01]], hm ? '#c8c8c8' : '#020304'); // lamp lens
+    c.beginPath(); c.arc(-.55, sg * .82, .055, 0, 7); c.lineWidth = hm ? .014 : .009; c.strokeStyle = hm ? '#000' : '#b0141a'; c.stroke(); // fuel filler
+    for (const q of [[1.05, .46], [1.5, .41], [1.9, .35], [-.7, .54], [-1.5, .5], [-2.27, .45]]) { c.beginPath(); c.arc(q[0], sg * q[1], .012, 0, 7); c.fillStyle = hm ? '#000' : '#9aa0a6'; c.fill(); } // quick-release fasteners
+  }
+}
+const carNorm = canvasTex(1024, 1024, c => {
+  c.fillStyle = '#fff'; c.fillRect(0, 0, 1024, 1024); if ('filter' in c) c.filter = 'blur(1.1px)';
+  for (const f of [0, 1]) { c.save(); c.beginPath(); c.rect(0, f * 448, 1024, 448); c.clip(); carFace(c, f); carPanels(c, true); c.restore(); }
+  c.setTransform(1, 0, 0, 1, 0, 0); if ('filter' in c) c.filter = 'none';
+  const im = c.getImageData(0, 0, 1024, 1024), d = im.data, h = new Float32Array(1 << 20); for (let i = 0; i < h.length; i++) h[i] = d[i * 4];
+  for (let y = 0; y < 1024; y++) for (let x = 0; x < 1024; x++) { const i = y * 1024 + x, nx = (h[y * 1024 + Math.max(0, x - 1)] - h[y * 1024 + Math.min(1023, x + 1)]) * .008, ny = (h[Math.min(1023, y + 1) * 1024 + x] - h[Math.max(0, y - 1) * 1024 + x]) * .008, l = 127 / Math.hypot(nx, ny, 1);
+    d[i * 4] = 128 + nx * l; d[i * 4 + 1] = 128 + ny * l; d[i * 4 + 2] = 128 + l; d[i * 4 + 3] = 255; }
+  c.putImageData(im, 0, 0);
+});
+const carCss = (a, k) => { const m = Math.max(a[0], a[1], a[2]); return `rgb(${a.map(v => Math.round(v / m * (k || 235))).join(',')})`; };
+function carLiveryDraw(c, sc, k) {
+  const white = a => Math.min(a[0], a[1], a[2]) / Math.max(a[0], a[1], a[2]) > .8, A = carCss(sc.a), B = carCss(sc.b), ink = '#0b0c0e', wht = '#eef0f1';
+  const N = white(sc.a) || white(sc.b) || k % 2 ? '#15171a' : wht, pat = k % 4;
+  const poly = (p, col, lw) => { c.beginPath(); p.forEach((q, i) => i ? c.lineTo(q[0], q[1]) : c.moveTo(q[0], q[1])); c.closePath(); if (lw) { c.lineWidth = lw; c.strokeStyle = col; c.stroke(); } else { c.fillStyle = col; c.fill(); } };
+  const spear = [[2.5, -.2], [1.2, -.46], [-.4, -.6], [-2.5, -.42], [-2.5, .42], [-.4, .6], [1.2, .46], [2.5, .2]];
+  const chev = (z0, wd, col) => poly([[z0, 0], [z0 - .8, -1.56], [z0 - .8 - wd, -1.56], [z0 - wd, 0], [z0 - .8 - wd, 1.56], [z0 - .8, 1.56]], col);
+  c.setTransform(1, 0, 0, 1, 0, 0); c.fillStyle = '#000'; c.fillRect(0, 0, 1024, 1024);
+  for (const f of [0, 1]) {
+    c.save(); c.beginPath(); c.rect(0, f * 448, 1024, 448); c.clip(); carFace(c, f); c.fillStyle = A; c.fillRect(-2.5, -1.56, 5, 3.12);
+    if (pat === 0) { c.fillStyle = B; c.fillRect(-2.5, -.27, 5, .15); c.fillRect(-2.5, .12, 5, .15); c.fillStyle = N; c.fillRect(-2.5, -.31, 5, .025); c.fillRect(-2.5, .285, 5, .025); c.fillRect(-2.5, -.75, 5, .02); c.fillRect(-2.5, .73, 5, .02); } // twin stripes
+    else if (pat === 1) { poly([[.9, -1.56], [-1.3, 1.56], [-2.5, 1.56], [-2.5, -1.56]], N); poly([[.9, -1.56], [-1.3, 1.56], [-1, 1.56], [1.2, -1.56]], B); poly([[1.38, -1.56], [-.82, 1.56], [-.74, 1.56], [1.46, -1.56]], B); } // diagonal slash
+    else if (pat === 2) { poly(spear, N); poly(spear, B, .06); c.fillStyle = B; c.fillRect(-2.5, -.93, 5, .05); c.fillRect(-2.5, .88, 5, .05); } // centre spear
+    else { chev(-1.1, 3, N); chev(-.72, .24, B); chev(-.34, .07, B); chev(1.75, .1, B); } // chevrons
+    if (f) { poly(spear, B); poly(spear, N, .035); } // the underside carries the second colour down its spine so an inverted car still reads as itself
+    for (const sg of [-1, 1]) { c.beginPath(); c.moveTo(-2.5, sg * 1.6); for (let z = -2.5; z <= 2.501; z += .05) c.lineTo(z, sg * (carWid(z) + carHgt(carWid(z), z, 1) - .07)); c.lineTo(2.5, sg * 1.6); c.fillStyle = '#0a0b0c'; c.fill(); } // carbon belt round the waist
+    carPanels(c, false);
+    const roundel = (z, t, r, rot) => { carAt(c, f, z, t, rot); c.fillStyle = wht; c.beginPath(); c.arc(0, 0, r, 0, 7); c.fill(); c.lineWidth = r * .1; c.strokeStyle = ink; c.stroke(); c.fillStyle = ink; c.font = `400 ${r * 1.15}px ${carFONT_N}`; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(sc.num, 0, r * .08); };
+    const word = (s, z, t, rot, size, inv) => { carAt(c, f, z, t, rot); c.font = `italic 700 ${size}px ${carFONT_T}`; c.textAlign = 'center'; c.textBaseline = 'middle'; const w = c.measureText(s).width + size * .7; c.fillStyle = inv ? ink : wht; c.fillRect(-w / 2, -size * .62, w, size * 1.24); c.fillStyle = inv ? wht : ink; c.fillText(s, 0, size * .06); };
+    roundel(1.68, 0, 17, PI / 2); roundel(-1.3, 0, 14, PI / 2); word('HYDRAUX', 2.0, 0, PI / 2, 6, 1);
+    for (const sg of [-1, 1]) { const side = sg < 0 ? PI : 0; // side graphics stand upright for someone looking at the car from that side
+      roundel(-.14, sg * .8, 15, side); word('VOLTRIQ', .42, sg * .8, side, 10, 0);
+      word('SKARN', 1.93, sg * .84, PI / 2, 5.5, 1); word('TORQA', -.96, sg * .88, PI / 2, 6.5, 0); word('FENWAVE', -2.12, sg * .8, PI / 2, 6, 1);
+      carAt(c, f, 1.0, sg * .5, 0); c.fillStyle = '#d81e2c'; c.beginPath(); c.arc(0, 0, 2.6, 0, 7); c.fill(); c.fillStyle = wht; c.font = '700 3.6px Arial, sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText('E', 0, .2); // extinguisher pull
+      carAt(c, f, .62, sg * .6, side); c.fillStyle = wht; c.font = `600 3.4px ${carFONT_T}`; c.textAlign = 'left'; c.fillText(sg < 0 ? 'R. VASK' : 'I. OKONJI', 0, 0); c.fillStyle = B; c.fillRect(-5, -1.5, 3.6, 1.5); c.fillStyle = N; c.fillRect(-5, 0, 3.6, 1.5); }
+    c.restore();
+  }
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  [[0, A, sc.a], [448, B, sc.b]].forEach(([x, col, raw]) => { const on = white(raw) || raw[1] / Math.max(raw[0], raw[1], raw[2]) > .75 ? ink : wht; // wing upper surfaces, one per face
+    c.fillStyle = col; c.fillRect(x, 896, 448, 128); c.fillStyle = N; c.fillRect(x, 896, 448, 12); c.fillStyle = ink; c.fillRect(x, 1010, 448, 14);
+    c.fillStyle = on; c.font = `italic 700 78px ${carFONT_T}`; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText('VOLTRIQ', x + 224, 962); c.font = `400 50px ${carFONT_N}`; c.fillText(sc.num, x + 46, 962); c.fillText(sc.num, x + 402, 962); });
+  for (let y = 896; y < 1024; y += 4) for (let x = 896; x < 1024; x += 4) { c.fillStyle = ((x + y) / 4) % 4 < 2 ? '#131518' : '#090a0b'; c.fillRect(x, y, 4, 4); }
+}
+if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { for (const f of carRedraw) f(); }); // the display faces usually land after the first draw
+
+/* ---- geometry helpers ---- */
+function carSoup() { // flat-shaded triangle soup. Points are [x, y, z] or [x, y, z, u, v]; hint is a rough outward direction used to fix the winding
+  const P = [], N = [], U = [], va = V(), vb = V(), vn = V();
+  const tri = (a, b, c, uv, hint) => {
+    vn.crossVectors(va.set(b[0] - a[0], b[1] - a[1], b[2] - a[2]), vb.set(c[0] - a[0], c[1] - a[1], c[2] - a[2])); if (vn.lengthSq() < 1e-14) return; vn.normalize();
+    if (hint && vn.x * hint[0] + vn.y * hint[1] + vn.z * hint[2] < 0) { const t = b; b = c; c = t; vn.negate(); }
+    for (const p of [a, b, c]) { P.push(p[0], p[1], p[2]); N.push(vn.x, vn.y, vn.z); if (p.length > 3) U.push(p[3], p[4]); else U.push(uv[0], uv[1]); }
+  };
+  return { tri, quad: (a, b, c, d, uv, hint) => { tri(a, b, c, uv, hint); tri(a, c, d, uv, hint); },
+    geo() { const g = new T3.BufferGeometry(); g.setAttribute('position', new T3.Float32BufferAttribute(P, 3)); g.setAttribute('normal', new T3.Float32BufferAttribute(N, 3)); g.setAttribute('uv', new T3.Float32BufferAttribute(U, 2)); return g; } };
+}
+function carLathe(pts, seg, tile) { // surface of revolution about X from [radius, x, u, v] points. The visible side is on the left walking the profile with x to the right and radius up
+  const pos = [], uv = [], idx = [], n = pts.length;
+  for (let j = 0; j <= seg; j++) { const a = j / seg * 2 * PI, cs = Math.cos(a), sn = Math.sin(a); for (const p of pts) { pos.push(p[1], p[0] * cs, p[0] * sn); uv.push(p[2] + j / seg * (tile || 0), p[3]); } }
+  for (let j = 0; j < seg; j++) for (let i = 0; i < n - 1; i++) { const a = j * n + i, b = a + n; idx.push(a, b, a + 1, a + 1, b, b + 1); }
+  const g = new T3.BufferGeometry(); g.setAttribute('position', new T3.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new T3.Float32BufferAttribute(uv, 2)); g.setIndex(idx); g.computeVertexNormals();
+  const nr = g.attributes.normal; for (let i = 0; i < n; i++) { const b = seg * n + i, y = nr.getY(i) + nr.getY(b), z = nr.getZ(i) + nr.getZ(b), x = nr.getX(i) + nr.getX(b), l = Math.hypot(x, y, z) || 1; nr.setXYZ(i, x / l, y / l, z / l); nr.setXYZ(b, x / l, y / l, z / l); } // close the seam
+  return g;
+}
+const carFlat = (geo, n) => { const uv = geo.attributes.uv, s = carSw(n); for (let i = 0; i < uv.count; i++) uv.setXY(i, s[0], s[1]); return geo; };
+const carWeave = (x, y) => [(16 + x * 200) / 1024, carTV(400 + y * 200)]; // planar fit into the carbon tile of the parts atlas
+
+function carSkin() { // the painted shell: a height field over the plan outline, with the wheel arches and cockpit cut by sliding vertices onto the cut line
+  const us = [], hu = [0, .09, .18, .27, .35, .42, .48, .53, .57, .592, .6, .66, .75, .84, .89, .93, .965, .99, 1]; for (let i = hu.length - 1; i > 0; i--) us.push(-hu[i]); us.push(...hu);
+  const zs = [2.42, 2.414, 2.4, 2.375, 2.34, 2.3, 2.25, 2.18, 2.1]; for (let z = 2.01; z > -2.38; z -= .0886) zs.push(z); zs.push(carZT);
+  const NU = us.length, NZ = zs.length, X = [], Z = [], F = [], R2 = carRA * carRA;
+  const arch = (u, za, s) => { let d = s * .4; for (let k = 0; k < 8; k++) d = s * Math.sqrt(Math.max(0, R2 - carHgt(u * carWid(za + d), za + d) ** 2)); return d; }; // where the arch cylinder meets the skin
+  for (const z0 of zs) for (const u of us) {
+    let z = z0, x = u * carWid(z), f = 0;
+    if (Math.abs(u) >= carUIN) for (const za of [carZF, carZR]) { const d = z - za; if (Math.abs(d) < carRA && carHgt(x, z) ** 2 + d * d < R2) { z = za + arch(u, za, d < 0 ? -1 : 1); x = u * carWid(z); f = 1; } }
+    const cf = carCnp(x, z); if (cf < 1) { if (cf < 1e-3) { x = 0; z = carCZ + carCLF; } else { x /= cf; z = carCZ + (z - carCZ) / cf; } f = 2; }
+    X.push(x); Z.push(z); F.push(f);
+  }
+  const face = sg => {
+    const pos = [], uv = [], idx = [];
+    for (let n = 0; n < X.length; n++) { const x = X[n], z = Z[n], h = carHgt(x, z), s = Math.sign(x) * (Math.abs(x) + carHgt(x, z, 1) - h); pos.push(x, sg * h, z); uv.push((z + 2.5) / 5, carTV(sg > 0 ? (carSM - s) * carKY : 448 + (carSM + s) * carKY)); }
+    for (let j = 0; j < NZ - 1; j++) for (let i = 0; i < NU - 1; i++) { const a = j * NU + i, b = a + 1, c = a + NU, d = c + 1; if (F[a] && F[b] && F[c] && F[d]) continue; if (sg > 0) idx.push(a, b, c, b, d, c); else idx.push(a, c, b, b, c, d); }
+    const g = new T3.BufferGeometry(); g.setAttribute('position', new T3.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new T3.Float32BufferAttribute(uv, 2)); g.setIndex(idx); g.computeVertexNormals();
+    const nr = g.attributes.normal; for (let j = 0; j < NZ; j++) for (const i of [0, NU - 1]) { const n = j * NU + i, l = Math.hypot(nr.getX(n), nr.getZ(n)) || 1; nr.setXYZ(n, nr.getX(n) / l, 0, nr.getZ(n) / l); } // the two faces meet square at the waist
+    return g;
+  };
+  const S = carSoup(), lin = carSw(12), K = 5;
+  for (const za of [carZF, carZR]) for (const s of [-1, 1]) {
+    const col = us.map(u => { if (Math.abs(u) < carUIN) return null; const d = arch(u, za, s), th = Math.atan2(carHgt(u * carWid(za + d), za + d), Math.abs(d)), p = []; for (let k = 0; k <= K; k++) { const a = th * (1 - 2 * k / K), z = za + s * carRA * Math.cos(a); p.push([u * carWid(z), carRA * Math.sin(a), z]); } return p; });
+    for (let i = 0; i < NU - 1; i++) if (col[i] && col[i + 1]) for (let k = 0; k < K; k++) S.quad(col[i][k], col[i + 1][k], col[i + 1][k + 1], col[i][k + 1], lin, [0, -col[i][k][1] - col[i][k + 1][1], -s]); // arch liner
+  }
+  for (const za of [carZF, carZR]) for (const sx of [-1, 1]) { const u = sx * carUIN, ring = []; // arch inner wall
+    for (const s of [1, -1]) { const d = arch(u, za, s), th = Math.atan2(carHgt(u * carWid(za + d), za + d), Math.abs(d)); for (let k = 0; k <= K; k++) { const a = s * th * (1 - 2 * k / K), z = za + s * carRA * Math.cos(a); ring.push([u * carWid(z), carRA * Math.sin(a), z]); } }
+    const ctr = [u * carWid(za), 0, za]; for (let k = 0; k < ring.length; k++) S.tri(ctr, ring[k], ring[(k + 1) % ring.length], lin, [sx, 0, 0]); }
+  for (let m = 0; m < 40; m++) { const a = carRim(m / 40 * 2 * PI), b = carRim((m + 1) / 40 * 2 * PI), ha = carHgt(a[0], carCZ + a[1]), hb = carHgt(b[0], carCZ + b[1]); // cockpit tub wall
+    S.quad([a[0], ha, carCZ + a[1]], [b[0], hb, carCZ + b[1]], [b[0], -hb, carCZ + b[1]], [a[0], -ha, carCZ + a[1]], carSw(15), [-a[0], 0, -a[1]]); }
+  for (let i = 0; i < 24; i++) { const q = k => { const x = (k / 12 - 1) * carWid(carZT) * .995, y = carHgt(x, carZT) * .93; return [[x, y, carZT + .035, x * 1.6, carTV(288 - y * 200)], [x, -y, carZT + .035, x * 1.6, carTV(288 + y * 200)]]; }, a = q(i), b = q(i + 1); S.quad(a[1], b[1], b[0], a[0], null, [0, 0, -1]); } // meshed tail panel, set in from the shell's lip
+  return { top: face(1), bottom: face(-1), inner: S.geo() };
+}
+
+function carWheel() { // tyre, rim, spokes and nut merged into one mesh. Local +X is outboard
+  const g = new T3.Group(), rm = carSw(0), dk = carSw(1), put = (geo, x, y, z) => { const m = new T3.Mesh(geo, carPart); m.position.set(x || 0, y || 0, z || 0); g.add(m); return m; };
+  const wall = s => [[.33, s * .165, 0, carTV(220)], [.4, s * .182, 0, carTV(196)], [.46, s * .176, 0, carTV(158)], [.49, s * .152, 0, carTV(132)]];
+  put(carLathe(wall(-1), 32, 2)); put(carLathe(wall(1).reverse(), 32, -2)); // lettering reads clockwise from outside
+  put(carLathe([[.49, -.152, 0, carTV(2)], [.499, -.12, 0, carTV(12)], [.5, 0, 0, carTV(64)], [.499, .12, 0, carTV(116)], [.49, .152, 0, carTV(126)]], 32, 14));
+  put(carLathe([[.335, .163, rm[0], rm[1]], [.345, .186, rm[0], rm[1]], [.318, .176, rm[0], rm[1]], [.302, .14, dk[0], dk[1]], [.3, -.165, dk[0], dk[1]], [.335, -.165, dk[0], dk[1]]], 32));
+  put(carLathe([[.09, .04, dk[0], dk[1]], [.09, .095, rm[0], rm[1]], [.055, .112, rm[0], rm[1]], [0, .112, rm[0], rm[1]]], 14));
+  const nut = carSw(13); put(carLathe([[.044, .11, nut[0], nut[1]], [.044, .15, nut[0], nut[1]], [0, .15, nut[0], nut[1]]], 6));
+  const sp = carFlat(new T3.BoxGeometry(.03, .25, .03), 0);
+  for (let k = 0; k < 10; k++) { const a = (k >> 1) * PI * .4 + (k % 2 ? .15 : -.15), m = put(sp, .104, Math.cos(a) * .185, Math.sin(a) * .185); m.rotation.set(a, 0, -.22); }
+  bake(g); return g.children[0].geometry;
+}
+
+function carWing(lower) { // main plane with gurney, endplates and swan-neck pylons, about its own pivot. The lower wing is mounted mirrored, so its graphic is laid out the other way
+  const S = carSoup(), up = [[.2, 0], [.1, .03], [-.02, .04], [-.16, .024], [-.215, .012], [-.22, .04]], dn = [[.2, 0], [.05, -.022], [-.22, 0]], X = .97, cb = (z, y) => [(900 + (z + .5) * 150) / 1024, carTV(904 + (y + .56) * 150)];
+  const gu = x => (lower ? 448 + (x + X) / (2 * X) * 448 : (X - x) / (2 * X) * 448) / 1024;
+  for (let i = 0; i < up.length - 1; i++) { const a = up[i], b = up[i + 1], va = carTV(902 + (.2 - a[0]) / .42 * 116), vb = carTV(902 + (.2 - b[0]) / .42 * 116); S.quad([X, a[1], a[0], gu(X), va], [-X, a[1], a[0], gu(-X), va], [-X, b[1], b[0], gu(-X), vb], [X, b[1], b[0], gu(X), vb], null, i === 4 ? [0, 0, 1] : [0, 1, 0]); }
+  for (let i = 0; i < dn.length - 1; i++) { const a = dn[i], b = dn[i + 1]; S.quad([X, a[1], a[0], ...cb(a[0], -.2)], [-X, a[1], a[0], ...cb(a[0], .2)], [-X, b[1], b[0], ...cb(b[0], .2)], [X, b[1], b[0], ...cb(b[0], -.2)], null, [0, -1, 0]); }
+  S.quad([X, .04, -.22, ...cb(0, 0)], [-X, .04, -.22, ...cb(0, .1)], [-X, 0, -.22, ...cb(.02, .1)], [X, 0, -.22, ...cb(.02, 0)], null, [0, 0, -1]);
+  const plate = (x, th, pts) => { for (const o of [-1, 1]) { const q = pts.map(p => [x + o * th, p[1], p[0], ...cb(p[0], p[1])]); for (let i = 1; i < q.length - 1; i++) S.tri(q[0], q[i], q[i + 1], null, [o, 0, 0]); }
+    pts.forEach((p, i) => { const n = pts[(i + 1) % pts.length]; S.quad([x - th, p[1], p[0], ...cb(p[0], p[1])], [x + th, p[1], p[0], ...cb(p[0], p[1])], [x + th, n[1], n[0], ...cb(n[0], n[1])], [x - th, n[1], n[0], ...cb(n[0], n[1])], null, [0, (p[0] - n[0]), (n[1] - p[1])]); }); };
+  for (const sx of [-1, 1]) { plate(sx * (X + .012), .012, [[.3, .07], [-.3, .13], [-.44, .1], [-.4, -.34], [-.12, -.4], [.22, -.1]]); plate(sx * .36, .011, [[.12, -.012], [-.1, -.012], [-.03, -.56], [.2, -.56]]); }
+  return S.geo();
+}
+
+let carTpl = null, carCount = 0;
+function carTemplate() {
+  const g = new T3.Group(), rig = new T3.Group(), top = new T3.Group(), named = n => { const m = new T3.MeshBasicMaterial(); m.name = n; return m; };
+  const PAINT = named('paint'), TAIL = named('tail'), DISC = named('disc'), boxes = {}, box = n => boxes[n] || (boxes[n] = carFlat(new T3.BoxGeometry(1, 1, 1), n));
+  rig.name = 'rig'; rig.userData.live = true; g.add(rig); rig.add(top);
+  const put = (geo, mat, par, x, y, z, sx, sy, sz) => { const m = new T3.Mesh(geo, mat); m.position.set(x || 0, y || 0, z || 0); if (sx) m.scale.set(sx, sy, sz); par.add(m); return m; };
+  const bar = (par, a, b, w, t, n) => { const m = put(box(n), carPart, par, (a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2, w, t, a.distanceTo(b)); m.lookAt(b); return m; }; // box from a to b
+  const rib = (S, pts, w, n, lift, yf) => { const uv = carSw(n), Lf = [], Rt = []; yf = yf || carHgt; // strip that follows the skin (or the glass) along [x, z] points
+    pts.forEach((p, i) => { const a = pts[Math.max(0, i - 1)], b = pts[Math.min(pts.length - 1, i + 1)]; let dx = b[0] - a[0], dz = b[1] - a[1]; const l = Math.hypot(dx, dz) || 1; dx *= w / 2 / l; dz *= w / 2 / l; const q = (x, z) => [x, yf(x, z) + lift, z]; Lf.push(q(p[0] - dz, p[1] + dx)); Rt.push(q(p[0] + dz, p[1] - dx)); });
+    for (let i = 0; i < pts.length - 1; i++) S.quad(Lf[i], Rt[i], Rt[i + 1], Lf[i + 1], uv, [0, 1, 0]); };
+  const sk = carSkin(); put(sk.top, PAINT, rig); put(sk.bottom, PAINT, rig); put(sk.inner, carPart, rig);
+
+  // ---- one face's worth of detail, mirrored onto the other face further down ----
+  const S = carSoup();
+  { const NR = 6, NS = 40, pos = [0, carCP, carCZ], idx = []; // canopy glass
+    for (let k = 1; k <= NR; k++) for (let m = 0; m < NS; m++) { const b = carRim(m / NS * 2 * PI), r = k / NR * 1.03, x = b[0] * r, z = carCZ + b[1] * r; pos.push(x, carGlassY(x, z), z); }
+    for (let m = 0; m < NS; m++) { const n = (m + 1) % NS; idx.push(0, 1 + n, 1 + m); for (let k = 0; k < NR - 1; k++) { const a = 1 + k * NS, b = a + NS; idx.push(a + m, b + n, b + m, a + m, a + n, b + n); } }
+    const gg = new T3.BufferGeometry(); gg.setAttribute('position', new T3.Float32BufferAttribute(pos, 3)); gg.setIndex(idx); gg.computeVertexNormals(); put(gg, carGlass, top);
+    for (let m = 0; m < NS; m++) { const q = (mm, r) => { const b = carRim(mm / NS * 2 * PI), x = b[0] * r, z = carCZ + b[1] * r; return [x, carGlassY(x, z) + .004, z]; }; S.quad(q(m, .9), q(m + 1, .9), q(m + 1, 1.04), q(m, 1.04), carSw(3), [0, 1, 0]); } } // black band where the glass is bonded in
+  const hoop = [], spine = []; for (let k = -8; k <= 8; k++) hoop.push([k / 8 * .385, carCZ - .14]); for (let k = 0; k <= 8; k++) spine.push([0, carCZ - .14 - k / 8 * (carCLR - .16)]);
+  rib(S, hoop, .055, 15, .006, carGlassY); rib(S, spine, .07, 15, .006, carGlassY); // roll hoop and roof spine over the glass
+  rib(S, [[0, -.72], [0, -1.2], [0, -1.7], [0, -2.2]], .05, 15, .012); // spine ridge down the engine cover
+  for (const sx of [-1, 1]) {
+    for (const q of [[.63, 2.17], [.73, 2.14], [.83, 2.1]]) rib(S, [[sx * (q[0] - .028), q[1]], [sx * (q[0] + .028), q[1]]], .04, 5, .008); // LED projector cells
+    rib(S, [[sx * .56, 2.265], [sx * .7, 2.24], [sx * .9, 2.16], [sx * .975, 2.05]], .014, 6, .008); // running light
+    for (const x of [.33, .47]) { const z0 = -1.92, z1 = carZT, a = [sx * x, carHgt(sx * x, z0) - .01, z0], b = [sx * x, carHgt(sx * x, z1) - .01, z1], c = [sx * x, carHgt(sx * x, z1) + .1, z1], d = [sx * x, carHgt(sx * x, z0) + .015, z0]; for (const o of [-1, 1]) S.quad(a, b, c, d, carSw(15), [o, 0, 0]); } // diffuser strakes
+    const mb = V(sx * .6, carHgt(sx * .6, .84) - .01, .84), mt = V(sx * .66, mb.y + .075, .8); bar(top, mb, mt, .05, .012, 15); // mirror: teardrop pod on a short blade
+    put(carFlat(new T3.SphereGeometry(1, 10, 6), 15), carPart, top, mt.x + sx * .03, mt.y + .018, mt.z + .02, .085, .034, .075); put(box(4), carPart, top, mt.x + sx * .03, mt.y + .018, mt.z - .036, .13, .046, .008);
+    put(carFlat(new T3.CylinderGeometry(.05, .05, .012, 14), 4), carPart, top, sx * .82, carHgt(sx * .82, -.55) + .004, -.55); // fuel cap
+  }
+  const wy = (x, z) => V(x, carGlassY(x, z) + .014, z); bar(top, wy(.02, carCZ + carCLF * .97), wy(.2, carCZ + .5), .014, .01, 3); bar(top, wy(.06, carCZ + .58), wy(.34, carCZ + .4), .022, .012, 3); // wiper arm and blade
+  bar(top, V(0, carHgt(0, -.95) + .005, -.86), V(0, carHgt(0, -1.05) + .045, -1.06), .016, .05, 15); bar(top, V(0, carHgt(0, -1.05), -1.05), V(0, carHgt(0, -1.05) + .085, -1.12), .006, .006, 4); // GPS fin and aerial
+  put(S.geo(), carPart, top);
+  const bot = top.clone(); bot.scale.y = -1; rig.add(bot);
+
+  // ---- centre-plane parts ----
+  const M = carSoup();
+  { const row = []; for (let k = 0; k <= 16; k++) { const z = 1.99 + k / 16 * .525, x = 1.145 * Math.pow(Math.max(0, 1 - Math.pow((z - 1.9) / .615, 2.4)), 1 / 2.4); row.push([x, z]); } // splitter blade: on the mid plane, so it has to start ahead of the tyres
+    const P4 = (x, y, z) => [x, y, z, ...carWeave(x + 1.2, z - 1.5)];
+    for (let k = 0; k < 16; k++) { const a = row[k], b = row[k + 1]; for (const y of [-.014, .014]) M.quad(P4(-a[0], y, a[1]), P4(a[0], y, a[1]), P4(b[0], y, b[1]), P4(-b[0], y, b[1]), null, [0, y, 0]);
+      for (const sx of [-1, 1]) M.quad(P4(sx * a[0], -.014, a[1]), P4(sx * a[0], .014, a[1]), P4(sx * b[0], .014, b[1]), P4(sx * b[0], -.014, b[1]), null, [sx * (b[1] - a[1]), 0, a[0] - b[0]]); } }
+  put(M.geo(), carPart, rig);
+  for (const sx of [-1, 1]) {
+    put(box(15), carPart, rig, sx * 1.125, 0, 2.1, .014, .13, .2); // splitter end fence
+    put(box(0), TAIL, rig, sx * .615, 0, carZT - .004, .77, .034, .05); put(box(0), TAIL, rig, sx * 1.0, 0, carZT - .004, .034, .3, .05); // light bar and corner blades
+    for (const sy of [-1, 1]) { const t = put(carLathe([[.061, -.1, 0, carTV(368)], [.061, .075, .93, carTV(368)], [.05, .078, 1, carTV(368)], [.05, -.09, ...carSw(12)]], 14), carPart, rig, sx * .088, sy * .088, carZT); t.rotation.y = PI / 2; } // quad exhaust tips
+    for (const [z, d] of [[carZF, -1], [carZR, 1]]) { const x = sx * (z > 0 ? PX : PX + .03);
+      put(carLathe([[.12, -.016, 0, 0], [.272, -.016, 0, 0], [.272, .016, 0, 0], [.12, .016, 0, 0]], 24), DISC, rig, x, 0, z); put(box(2), carPart, rig, x, 0, z + d * .215, .066, .17, .1); put(box(4), carPart, rig, x - sx * .12, 0, z, .3, .06, .06); } // disc, caliper, stub axle
+  }
+  put(box(12), carPart, rig, 0, 0, carZT + .03, .3, .3, .012); // black recess behind the pipes
+  const hook = carFlat(new T3.TorusGeometry(.045, .012, 6, 12), 10); put(hook, carPart, rig, .42, 0, 2.5).rotation.y = PI / 2; put(hook, carPart, rig, -.72, 0, carZT - .05).rotation.y = PI / 2; // tow eyes
+
+  // ---- moving parts ----
+  const wheel = carWheel();
+  for (let k = 0; k < 4; k++) { const sx = k % 2 ? -1 : 1, rear = k > 1, kn = new T3.Group(), w = new T3.Mesh(wheel, carPart); kn.name = 'k' + k; kn.userData.live = true; kn.position.set(sx * (rear ? PX + .03 : PX), 0, rear ? carZR : carZF); kn.rotation.y = sx < 0 ? PI : 0;
+    w.name = 'w' + k; w.userData.d = sx; if (rear) w.scale.x = 1.06; kn.add(w); rig.add(kn); }
+  for (const lower of [0, 1]) { const w = new T3.Mesh(carWing(lower), PAINT); w.name = lower ? 'wingB' : 'wingT'; w.userData.live = true; w.position.z = -2.2; if (lower) w.scale.y = -1; rig.add(w); }
+  const seat = new T3.Group(), Q = carSoup(), z0 = carCZ; seat.name = 'seat'; seat.userData.live = true; rig.add(seat); // the driver's pod rolls over with the car so the driver always sits heads-up
+  for (let i = 0; i < 6; i++) { const p = k => { const x = (k / 3 - 1) * .34, y = -.25 + .1 * (x / .34) ** 2; return [[x, y, z0 - .78, ...carWeave(x + .4, 0)], [x, y, z0 + .74, ...carWeave(x + .4, 1.2)]]; }, a = p(i), b = p(i + 1); for (const o of [-1, 1]) Q.quad(a[0], b[0], b[1], a[1], null, [0, o, 0]); }
+  put(Q.geo(), carPart, seat);
+  bar(seat, V(0, -.21, z0 - .1), V(0, .1, z0 - .4), .38, .05, 15); put(box(15), carPart, seat, 0, .14, z0 - .43, .22, .16, .06); // seat back and head rest
+  bar(seat, V(0, -.13, z0 + .14), V(0, .03, z0 - .25), .34, .15, 7); // torso
+  for (const sx of [-1, 1]) { bar(seat, V(sx * .17, .03, z0 - .2), V(sx * .1, .06, z0 + .3), .07, .07, 7); bar(seat, V(sx * .1, -.13, z0 + .14), V(sx * .1, -.04, z0 + .72), .11, .1, 7); put(box(3), carPart, seat, sx * .1, .065, z0 + .32, .06, .06, .07); }
+  const helm = new T3.SphereGeometry(.125, 14, 10), hu = helm.attributes.uv; for (let i = 0; i < hu.count; i++) hu.setXY(i, (512 + hu.getX(i) * 256) / 1024, carTV(384 + (1 - hu.getY(i)) * 128)); put(helm, carPart, seat, 0, .17, z0 - .21);
+  put(box(3), carPart, seat, 0, .07, z0 + .34, .25, .13, .03); put(box(14), carPart, seat, 0, .075, z0 + .322, .09, .06, .01); bar(seat, V(0, .06, z0 + .34), V(0, -.02, z0 + .72), .05, .05, 3); // wheel, display, column
+  put(box(15), carPart, seat, 0, .1, z0 + .68, .62, .05, .3); // dash cowl
+  bake(seat);
+  { const pos = [], col = [], cone = (x, y, r, c) => { for (let i = 0; i < 8; i++) { const a = i * PI / 4, b = a + PI / 4; pos.push(x + Math.cos(a) * r, y + Math.sin(a) * r, 0, x + Math.cos(b) * r, y + Math.sin(b) * r, 0, x, y, -1); col.push(c[0], c[1], c[2], c[0], c[1], c[2], 0, 0, 0); } }; // exhaust flames: unit length, scaled along Z by throttle
+    for (const sx of [-1, 1]) for (const sy of [-1, 1]) { cone(sx * .088, sy * .088, .05, [2.6, 1.1, .25]); cone(sx * .088, sy * .088, .028, [.6, .9, 1.5]); }
+    const fg = new T3.BufferGeometry(); fg.setAttribute('position', new T3.Float32BufferAttribute(pos, 3)); fg.setAttribute('color', new T3.Float32BufferAttribute(col, 3)); const fl = new T3.Mesh(fg, carFlameMat); fl.name = 'flame'; fl.userData.live = true; fl.position.z = carZT - .08; fl.frustumCulled = false; rig.add(fl); }
+  bake(rig); return g;
+}
+
+function buildCar(sc) {
+  if (!carTpl) carTpl = carTemplate(); if (!carEnv) carMakeEnv();
+  const k = carCount++, g = carTpl.clone(), fx = { dT: 1, dB: 0, spin: 0, heat: 0, brk: 0, wheels: [], knuckles: [] };
+  const liv = canvasTex(1024, 1024, c => carLiveryDraw(c, sc, k)); liv.encoding = T3.sRGBEncoding; carRedraw.push(() => { carLiveryDraw(liv.image.getContext('2d'), sc, k); liv.needsUpdate = true; });
+  const paint = carNoPoint(new T3.MeshPhysicalMaterial({ map: liv, normalMap: carNorm, clearcoatNormalMap: carNorm, roughness: .45, metalness: .1, clearcoat: 1, clearcoatRoughness: .12, envMap: carEnv.texture, envMapIntensity: .5 })); paint.color.copy(carPart.color); carEnvMats.push(paint);
+  fx.tail = new T3.MeshBasicMaterial({ color: new T3.Color(1.1, .06, .04) });
+  fx.disc = new T3.MeshStandardMaterial({ color: 0x24262a, roughness: .5, metalness: .7, emissive: 0x000000, side: T3.DoubleSide });
+  g.traverse(o => { if (!o.isMesh) return; const n = o.material.name; if (n === 'paint') o.material = paint; else if (n === 'tail') o.material = fx.tail; else if (n === 'disc') o.material = fx.disc; });
+  fx.rig = g.getObjectByName('rig'); fx.wingT = g.getObjectByName('wingT'); fx.wingB = g.getObjectByName('wingB'); fx.seat = g.getObjectByName('seat'); fx.flame = g.getObjectByName('flame');
+  for (let i = 0; i < 4; i++) { fx.wheels.push(g.getObjectByName('w' + i)); fx.knuckles.push(g.getObjectByName('k' + i)); }
+  fx.colA = new T3.Color(sc.a[0], sc.a[1], sc.a[2]).multiplyScalar(.7); fx.colB = new T3.Color(sc.b[0], sc.b[1], sc.b[2]).multiplyScalar(.8);
+  makeTrail(fx); scene.add(g); return { g, fx };
+}
+// merge every static mesh under root into one mesh per material (skips nodes flagged userData.live). Mirrored parts get their winding turned back
 function bake(root) {
   root.updateMatrixWorld(true); const inv = new T3.Matrix4().copy(root.matrixWorld).invert(), by = new Map(), kill = [];
   (function walk(o) { for (const ch of o.children) { if (ch.userData.live || ch.isInstancedMesh || ch.isLineSegments) continue;
-    if (ch.isMesh) { const ge = (ch.geometry.index ? ch.geometry.toNonIndexed() : ch.geometry.clone()).applyMatrix4(new T3.Matrix4().multiplyMatrices(inv, ch.matrixWorld)); if (!by.has(ch.material)) by.set(ch.material, []); by.get(ch.material).push(ge); kill.push(ch); } else walk(ch); } })(root);
+    if (ch.isMesh) { const m = new T3.Matrix4().multiplyMatrices(inv, ch.matrixWorld), ge = (ch.geometry.index ? ch.geometry.toNonIndexed() : ch.geometry.clone()).applyMatrix4(m);
+      if (m.determinant() < 0) for (const k of ['position', 'normal', 'uv']) { const at = ge.attributes[k]; if (!at) continue; const a = at.array, n = at.itemSize; for (let i = 0; i < a.length; i += n * 3) for (let j = 0; j < n; j++) { const t = a[i + n + j]; a[i + n + j] = a[i + 2 * n + j]; a[i + 2 * n + j] = t; } }
+      if (!by.has(ch.material)) by.set(ch.material, []); by.get(ch.material).push(ge); kill.push(ch); } else walk(ch); } })(root);
   for (const k of kill) k.parent.remove(k);
   for (const [mat, list] of by) { let n = 0; for (const ge of list) n += ge.attributes.position.count;
     const pos = new Float32Array(n * 3), nor = new Float32Array(n * 3), uv = new Float32Array(n * 2); let o = 0;
@@ -846,8 +1088,8 @@ function bake(root) {
     const out = new T3.BufferGeometry(); out.setAttribute('position', new T3.BufferAttribute(pos, 3)); out.setAttribute('normal', new T3.BufferAttribute(nor, 3)); out.setAttribute('uv', new T3.BufferAttribute(uv, 2)); root.add(new T3.Mesh(out, mat)); }
 }
 
-// light trails off both pods, one ribbon mesh per car
-const TR = 30;
+// tail-light streaks: two thin ribbons per car in one mesh
+const TR = 10;
 function makeTrail(fx) {
   const col = [], idx = [], geo = fx.trailGeo = new T3.BufferGeometry(); fx.trailPos = new Float32Array(2 * TR * 6); fx.trailAcc = 0;
   for (let t = 0; t < 2; t++) for (let k = 0; k < TR; k++) { const f = Math.pow(1 - k / (TR - 1), 1.6); col.push(f, f, f, f, f, f); if (k) { const a = (t * TR + k - 1) * 2; idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); } }
@@ -870,56 +1112,40 @@ function updateParticles(dt) {
 }
 
 /* ================= car animation + effects ================= */
-const dum = new T3.Object3D();
-function burst(car, count, spd, r, g, b) { for (let k = 0; k < count; k++) emit(tA.copy(car.pos).addScaledVector(car.n, -H * .8), rv(tB, spd).addScaledVector(car.vel, .7).addScaledVector(car.n, spd * .4), r, g, b, .3 + Math.random() * .5); }
+const dum = new T3.Object3D(), carVA = V(), carVB = V(), carVR = V(), carRed = new T3.Color(1.7, .1, .05);
+function burst(car, count, spd, r, g, b) { for (let k = 0; k < count; k++) emit(carVA.copy(car.pos).addScaledVector(car.n, -H * .8), rv(carVB, spd).addScaledVector(car.vel, .7).addScaledVector(car.n, spd * .4), r, g, b, .3 + Math.random() * .5); }
 function animCar(c, dt) {
-  const fx = c.fx, g = c.mesh, sp = c.vel.length(), sp01 = Math.min(1, sp / 100), bo = c.boosting || c.surge > 0 ? 1 : 0;
+  const fx = c.fx, g = c.mesh, rig = fx.rig, sp = c.vel.length(), sp01 = Math.min(1, sp / 100), bo = c.boosting || c.surge > 0 ? 1 : 0, fs = c.flip ? -1 : 1, k = Math.min(1, dt * 10);
   g.position.copy(c.pos); g.quaternion.copy(c.q);
   if (SD.state === 'paused') return;
-  // belts run the opposite way round when the car is on its back
-  fx.phase += (c.flip ? 1 : -1) * clamp(c.vF, -14, 14) * dt;
-  const path = fx.path, per = fx.per, NC = fx.cleats.count;
-  for (let k = 0; k < NC; k++) {
-    const d = mod(fx.phase + k * per / NC, per); let j = 1; while (path[j][4] < d) j++;
-    const a = path[j - 1], b = path[j], f = (d - a[4]) / (b[4] - a[4] || 1), ny = lerp(a[2], b[2], f), nz = lerp(a[3], b[3], f);
-    dum.position.set(0, lerp(a[0], b[0], f) + ny * .04, lerp(a[1], b[1], f) + nz * .04); dum.rotation.set(Math.atan2(nz, ny), 0, 0); dum.scale.set(BW * 1.06, .1, .15); dum.updateMatrix(); fx.cleats.setMatrixAt(k, dum.matrix);
-  }
-  fx.cleats.instanceMatrix.needsUpdate = true;
-  for (const h of fx.hubs) h.rotation.x = -fx.phase * 2;
-  fx.glow.color.copy(fx.colA).lerp(fx.colB, bo).multiplyScalar(.3 + sp01 * .6);
-  fx.fan.rotation.z += (5 + sp * .5) * dt; fx.halo.rotation.z -= (2 + sp * .22 + bo * 22) * dt;
-  const pw = .12 + c.gas * .5 + bo * 1.25;
-  fx.flames.forEach((f, i) => f.scale.set(1 + bo * .25, 1 + bo * .25, pw * (.85 + Math.random() * .3) * (1 + i * .1)));
-  for (const d of fx.diamonds) { d.visible = !!bo; d.scale.setScalar(.7 + Math.random() * .6); }
-  fx.burn.color.setRGB(1.2 + pw * 3, .6 + pw * 1.6, .2 + pw * .5);
-  fx.pipes.forEach((p, i) => p.scale.set(1, 1, .15 + Math.max(0, Math.sin(SD.time * 46 + i * 2.4)) * (.25 + c.gas * .9 + bo)));
-  if (c.on) fx.cab.rotation.z += ((c.flip ? PI : 0) - fx.cab.rotation.z) * Math.min(1, dt * 9);
-  const blink = (SD.time * 1.6 + c.id * .37) % 1 < .12; fx.beacon.color.setRGB(blink ? 4 : .25, blink ? .5 : .03, blink ? .3 : .02);
-  // fins slam out on whichever side faces away from the surface; both sides flare in the air
-  fx.dT += ((!c.on || !c.flip ? 1 : 0) - fx.dT) * Math.min(1, dt * 12); fx.dB += ((!c.on || c.flip ? 1 : 0) - fx.dB) * Math.min(1, dt * 12);
-  fx.finT.scale.y = Math.max(.02, fx.dT); fx.finT.visible = fx.dT > .04; fx.finB.scale.y = -Math.max(.02, fx.dB); fx.finB.visible = fx.dB > .04;
-  // static arcs: bursts at random, constant under boost and in the air
-  if (Math.random() < dt * .7) fx.burst = .12 + Math.random() * .2; fx.burst -= dt;
-  const arc = !reduced && (bo || !c.on || fx.burst > 0); fx.arcs.visible = !!arc;
-  if (arc) { let o = 0; const P = fx.arcPos, J = () => (Math.random() - .5) * .5;
-    for (const e of fx.arcEnds) { const a = e[0], b = e[1]; let px = a.x, py = a.y, pz = a.z; for (let k = 1; k <= 7; k++) { const f = k / 7, w = k < 7 ? 1 : 0, x = lerp(a.x, b.x, f) + J() * w, y = lerp(a.y, b.y, f) + J() * w, z = lerp(a.z, b.z, f) + J() * w; P[o] = px; P[o + 1] = py; P[o + 2] = pz; P[o + 3] = x; P[o + 4] = y; P[o + 5] = z; o += 6; px = x; py = y; pz = z; } }
-    fx.arcs.geometry.attributes.position.needsUpdate = true; }
-  // trails, sparks on walls and ceiling, spray in the open channel
-  rt.set(1, 0, 0).applyQuaternion(c.q); fx.trailAcc += dt; const shift = fx.trailAcc > 1 / 60; if (shift) fx.trailAcc = 0;
+  const brake = SD.locked ? 0 : c.input.brake * Math.min(1, sp / 30);
+  // the rig settles onto whichever face is down, leans out of corners and pitches under brakes and power
+  rig.position.y += (-fs * (H - RF) - rig.position.y) * k;
+  rig.rotation.z += (-c.steer * .022 * sp01 - rig.rotation.z) * k; rig.rotation.x += (fs * (brake * .014 - c.gas * .005 - bo * .007) - rig.rotation.x) * k * .5;
+  fx.spin = (fx.spin + fs * clamp(c.vF, -13, 13) / RF * dt) % (2 * PI); // capped so the spokes blur instead of strobing
+  for (let i = 0; i < 4; i++) { const w = fx.wheels[i]; w.rotation.x = fx.spin * w.userData.d; if (i < 2) fx.knuckles[i].rotation.set(0, (i ? PI : 0) - fs * c.steer * .24, 0); } // all three angles: a cloned half turn about Y comes back as a half turn about X and Z
+  fx.brk += (brake - fx.brk) * Math.min(1, dt * 14); fx.heat += (brake - fx.heat) * Math.min(1, dt * (brake > fx.heat ? 2.2 : .5));
+  fx.tail.color.setRGB(1.1 + fx.brk * 4.4, .06 + fx.brk * .3, .04 + fx.brk * .16); const ht = fx.heat * fx.heat; fx.disc.emissive.setRGB(ht * 3.4, ht * fx.heat * 1.1, ht * ht * .15);
+  // the wing on the face away from the surface rises and tips into an air brake; in the air both come up
+  fx.dT += ((!c.on || !c.flip ? 1 : 0) - fx.dT) * Math.min(1, dt * 7); fx.dB += ((!c.on || c.flip ? 1 : 0) - fx.dB) * Math.min(1, dt * 7);
+  fx.wingT.position.y = .27 + fx.dT * .43; fx.wingT.rotation.x = fx.dT * (.1 + fx.brk * .45); fx.wingB.position.y = -.27 - fx.dB * .43; fx.wingB.rotation.x = -fx.dB * (.1 + fx.brk * .45);
+  if (c.on) fx.seat.rotation.z += ((c.flip ? PI : 0) - fx.seat.rotation.z) * Math.min(1, dt * 9);
+  const pw = c.gas * .16 + bo * 1.5; fx.flame.visible = pw > .02; if (pw > .02) fx.flame.scale.set(1 + bo * .7, 1 + bo * .7, pw * (.75 + Math.random() * .5));
+  // tail-light streaks, sparks on walls and ceiling, spray in the open channel
+  carVR.set(1, 0, 0).applyQuaternion(c.q); fx.trailAcc += dt; const shift = fx.trailAcc > 1 / 60, P = fx.trailPos; if (shift) fx.trailAcc = 0;
   for (let t = 0; t < 2; t++) {
-    const o = t * TR * 6; tA.set((t ? 1 : -1) * PX, 0, -BLEN / 2 - RR * .8).applyQuaternion(c.q).add(c.pos);
-    if (c.tele) for (let k = 0; k < TR; k++) fx.trailPos.set([tA.x, tA.y, tA.z, tA.x, tA.y, tA.z], o + k * 6); else if (shift) fx.trailPos.copyWithin(o + 6, o, o + (TR - 1) * 6);
-    fx.trailPos.set([tA.x - rt.x * .14, tA.y - rt.y * .14, tA.z - rt.z * .14, tA.x + rt.x * .14, tA.y + rt.y * .14, tA.z + rt.z * .14], o);
+    const o = t * TR * 6; carVA.set((t ? 1 : -1) * 1.0, rig.position.y, carZT).applyQuaternion(c.q).add(c.pos);
+    if (c.tele) for (let i = 0; i < TR; i++) { const q = o + i * 6; P[q] = P[q + 3] = carVA.x; P[q + 1] = P[q + 4] = carVA.y; P[q + 2] = P[q + 5] = carVA.z; } else if (shift) P.copyWithin(o + 6, o, o + (TR - 1) * 6);
+    P[o] = carVA.x - carVR.x * .035; P[o + 1] = carVA.y - carVR.y * .035; P[o + 2] = carVA.z - carVR.z * .035; P[o + 3] = carVA.x + carVR.x * .035; P[o + 4] = carVA.y + carVR.y * .035; P[o + 5] = carVA.z + carVR.z * .035;
     if (c.on && sp > 30 && !reduced) {
-      tA.addScaledVector(c.n, -H * .85);
-      if (Math.abs(c.th) > 1.2) { if (Math.random() < .6) emit(tA, rv(tB, 5).addScaledVector(c.vel, .55).addScaledVector(c.n, 3 + Math.random() * 6), 3, 1.3, .25, .25 + Math.random() * .35); }
-      else if (track.A[c.i] < 2.6) emit(tA, rv(tB, 3).addScaledVector(c.vel, .3).addScaledVector(c.n, 5 + Math.random() * 7), .3, .5, .56, .35 + Math.random() * .3);
+      carVA.set((t ? 1 : -1) * PX, 0, carZR - .3).applyQuaternion(c.q).add(c.pos).addScaledVector(c.n, -H * .9);
+      if (Math.abs(c.th) > 1.2) { if (Math.random() < .6) emit(carVA, rv(carVB, 5).addScaledVector(c.vel, .55).addScaledVector(c.n, 3 + Math.random() * 6), 3, 1.3, .25, .25 + Math.random() * .35); }
+      else if (track.A[c.i] < 2.6) emit(carVA, rv(carVB, 3).addScaledVector(c.vel, .3).addScaledVector(c.n, 5 + Math.random() * 7), .07, .11, .13, .3 + Math.random() * .25);
     }
   }
-  c.tele = false; fx.trailGeo.attributes.position.needsUpdate = true; fx.trailMat.color.copy(fx.colA).lerp(fx.colB, bo).multiplyScalar(.1 + sp01 * .7);
+  c.tele = false; fx.trailGeo.attributes.position.needsUpdate = true; fx.trailMat.color.copy(carRed).lerp(fx.colA, bo * .75).multiplyScalar(.05 + sp01 * .22 + fx.brk * .5 + bo * .5);
   if (c.light) { c.light.position.copy(c.pos).addScaledVector(c.n, 2.5); c.light.intensity = 2.4 + bo * 2; }
 }
-
 /* ================= physics =================
    Cars live in track space: s along the centreline, th around the cross-section, psi heading relative to the track.
    On the surface they are kinematic; when support goes negative they detach and fly as free bodies until they touch down. */
@@ -1617,7 +1843,7 @@ SD.on('track', tr => { wpBuild(tr); wpReset(); });
 SD.on('raceSetup', wpReset);
 SD.wp = { K: wpK, ids: wpIds, eels: wpEels, mines: wpMines, fx: wpFxs, use: wpUse, hit: wpHit,
   give(c, id) { c.item = id || wpRoll(c); return c.item; },
-  stats() { const n = a => { let k = 0; for (const x of a) if (x.on) k++; return k; }; return { eels: n(wpEels), mines: n(wpMines), fx: n(wpFxs) + n(wpRings), pickupsOn: n(wpPk), pickups: wpPk.length, orbs: wpOrb.count, hazards: SD.hazards.length }; } };
+  stats() { const n = a => { let k = 0; for (const x of a) if (x.on) k++; return k; }; return { eels: n(wpEels), mines: n(wpMines), fx: n(wpFxs) + n(wpRings), pickupsOn: n(wpPk), pickups: wpPk.length, orbs: wpOrb.count, hazards: SD.hazards.filter(h => h.kind === 'mine').length }; } }; // weapon hazards only: debris from other modules shares the list
 /* ================= destructible scenery =================
    Pump towers, vent stacks, overflow tanks, gantry cranes, pipe bridges and one leaning tower block stand in the flood
    water beside and over the open channel. Each structure is a set of rigid bodies, each body a few instanced parts
@@ -1627,23 +1853,27 @@ SD.wp = { K: wpK, ids: wpIds, eels: wpEels, mines: wpMines, fx: wpFxs, use: wpUs
    and settles. Settled debris is published in SD.hazards, slows or launches cars, and sinks after about 25 s.
    Triggers: an 'explosion' event in reach, a fast car clipping the alarm-red brace at the channel lip, and the
    showpiece coming down on the final lap as the leader approaches. Structure-local axes: X away from the channel
-   (X across it for spans), Y up, Z along the track. Local y = 0 is the channel lip. */
+   (X across it for spans), Y up, Z along the track. Local y = 0 is the channel lip.
+   A track def may hand over `landmarks` [{kind, pos, s, h}]: those are rebuilt here as collapsible structures standing
+   on their own ground (control tower, airliner tail, hangar, or a plain tower for any other kind), and the procedural
+   ones only top the count up. In daylight (SD.env.rain === 0) lamps and windows drop below 1.0 and dust turns to sand. */
 const dsWATER = -70, dsGRAV = 30, dsNRUB = 150, dsNDUST = 260;
-const dsPAL = { conc: new T3.Color(2.0, 2.3, 2.4), pale: new T3.Color(2.7, 2.9, 2.95), dark: new T3.Color(.8, .95, 1.05), steel: new T3.Color(1.5, 1.8, 1.95), rust: new T3.Color(3.6, 1.5, .65), teal: new T3.Color(.6, 2.1, 2.2), haz: new T3.Color(4.2, 2.9, .5) };
+const dsPAL = { conc: new T3.Color(2.0, 2.3, 2.4), pale: new T3.Color(2.7, 2.9, 2.95), dark: new T3.Color(.8, .95, 1.05), steel: new T3.Color(1.5, 1.8, 1.95), rust: new T3.Color(3.6, 1.5, .65), teal: new T3.Color(.6, 2.1, 2.2), haz: new T3.Color(4.2, 2.9, .5), alu: new T3.Color(3.5, 3.65, 3.75), sand: new T3.Color(3.3, 2.85, 2.2) };
+const dsDAYGLASS = new T3.Color(.13, .2, .28), dsDAYPAINT = new T3.Color(.95, .2, .1); // daylight stand-ins for lamps: nothing but fire stays above 1.0
 const dsHOT = { so: new T3.Color(3.2, 1.5, .3), cy: new T3.Color(.3, 2.6, 2.8), al: new T3.Color(3.6, .55, .35), wh: new T3.Color(2.1, 2.5, 2.6) };
 const dsQI = new T3.Quaternion(), dsQa = new T3.Quaternion(), dsMa = new T3.Matrix4(), dsMb = new T3.Matrix4(), dsNone = new T3.Matrix4().makeScale(0, 0, 0);
 const dsA = V(), dsB = V(), dsE = V(), dsF = V(), dsUnit = V(1, 1, 1), dsUp = V(0, 1, 0), dsLoc = {}, dsCol = new T3.Color(), dsIvL = new Float32Array(40), dsIvH = new Float32Array(40);
 const dsLit = new T3.MeshStandardMaterial({ map: concrete, roughness: .6, metalness: .25 }), dsGlowMat = new T3.MeshBasicMaterial();
 const dsBoxG = new T3.BoxGeometry(1, 1, 1), dsCylG = new T3.CylinderGeometry(1, 1, 1, 14);
-let dsCur = null, dsSeed = 1, dsSfxT = 0, dsT = 0;
+let dsCur = null, dsSeed = 1, dsSfxT = 0, dsT = 0, dsDay = false;
 const dsRnd = () => (dsSeed = (dsSeed * 48271) % 2147483647) / 2147483647; // layout randomness, seeded per track so a track always builds the same
 
-// dust: one pool of big soft additive puffs (the shared spark pool is too fine to read at structure scale)
-const dsDP = new Float32Array(dsNDUST * 3), dsDC = new Float32Array(dsNDUST * 3), dsDV = new Float32Array(dsNDUST * 3), dsDB = new Float32Array(dsNDUST), dsDL = new Float32Array(dsNDUST), dsDM = new Float32Array(dsNDUST);
+// dust: one pool of big soft puffs (the shared spark pool is too fine to read at structure scale). Additive mist at night, alpha-blended sand by day.
+const dsDP = new Float32Array(dsNDUST * 3), dsDC = new Float32Array(dsNDUST * 4), dsDV = new Float32Array(dsNDUST * 3), dsDB = new Float32Array(dsNDUST), dsDL = new Float32Array(dsNDUST), dsDM = new Float32Array(dsNDUST);
 let dsDn = 0;
-const dsDustGeo = new T3.BufferGeometry(); dsDustGeo.setAttribute('position', new T3.BufferAttribute(dsDP, 3)); dsDustGeo.setAttribute('color', new T3.BufferAttribute(dsDC, 3));
+const dsDustGeo = new T3.BufferGeometry(); dsDustGeo.setAttribute('position', new T3.BufferAttribute(dsDP, 3)); dsDustGeo.setAttribute('color', new T3.BufferAttribute(dsDC, 4));
 const dsDust = new T3.Points(dsDustGeo, new T3.PointsMaterial({ size: 12, vertexColors: true, transparent: true, blending: T3.AdditiveBlending, depthWrite: false,
-  map: canvasTex(64, 64, c => { const gr = c.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, '#fff'); gr.addColorStop(.4, '#555'); gr.addColorStop(1, '#000'); c.fillStyle = gr; c.fillRect(0, 0, 64, 64); }) }));
+  map: canvasTex(64, 64, c => { const gr = c.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(.4, 'rgba(255,255,255,.33)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); c.fillStyle = gr; c.fillRect(0, 0, 64, 64); }) }));
 dsDust.frustumCulled = false; scene.add(dsDust);
 function dsPuff(p, spread, vy, bright, life) {
   const i = dsDn, o = i * 3; dsDn = (dsDn + 1) % dsNDUST;
@@ -1654,61 +1884,64 @@ function dsSparks(p, count, spread, spd, lift, r, g, b) { for (let k = 0; k < co
 function dsShake(p, amt, range) { for (const v of SD.views) { const k = Math.min(1.2, amt) * clamp(1 - v.car.pos.distanceTo(p) / range, 0, 1); if (k > v.shake) v.shake = k; } }
 function dsSfx(name, gain, p) { if (name === 'debris') { if (dsSfxT > 0) return; dsSfxT = .09; } if (SD.sfx) SD.sfx(name, gain, p); }
 
+const dsLmPos = lm => { const a = lm.pos, g = (k, j) => +(a[k] !== undefined ? a[k] : a[j]); return V(g('x', 0), g('y', 1), g('z', 2)); }; // landmark pos as a Vector3, whatever shape it came in
 function dsMkBody(S, cx, cy, cz, hx, hy, hz) {
   return { S, c: V(cx, cy, cz), h: V(hx, hy, hz), rad: Math.hypot(hx, hy, hz), ext: clamp(Math.min(hx, hy, hz), .6, 3), hr: Math.max(hx, hy, hz) * .9, parts: [], fixed: false, keep: false, leg: 0, brk: .2,
     rest: V(), pos: V(), q: new T3.Quaternion(), vel: V(), w: V(), tp: V(), tq: new T3.Quaternion(), nrm: V(), st: 0, n: 0, t: 0, i: 0, s: 0, th: 0, hk: 1, life: 0, fl: 0, live: false, big: false, rub: false, hz: null };
 }
 
 /* ---------- placement: pick sites from the track data ---------- */
-function dsPlan(tr, water) {
-  const { n, P, T, N, R, A, K, ds } = tr, q = V(), c = V(), bx = V(), cand = [], picked = [];
+function dsPlan(tr, floor, opt) { // opt: show (place the showpiece), want (count, default 8 to 12), avoid (sample indices already taken)
+  const { n, P, T, N, R, A, K, ds } = tr, q = V(), c = V(), bx = V(), cand = [], picked = opt.avoid.map(i => ({ i, fake: true })), real = () => picked.reduce((a, p) => a + (p.fake ? 0 : 1), 0);
+  const clr = tr.clear || (tr.def && tr.def.clear); // [[s0, s1]] in metres: when the track lists them, only those stretches have empty margins
+  const inClear = i => { if (!Array.isArray(clr)) return true; const s = i * ds; for (const r of clr) { const a = r[0] + 18, b = r[1] - 18; if (a <= b ? s >= a && s <= b : s >= a || s <= b) return true; } return false; };
   const okAt = i => A[i] < 1.75 && N[i].y > .9 && Math.abs(T[i].y) < .28;
   const gap = (a, b) => { const d = Math.abs(a - b); return Math.min(d, n - d); };
   // true if point p stays m clear of every part of the track except the stretch it stands beside (loops, crossovers)
   const far = (i, p, m) => { for (let j = 0; j < n; j += 2) { if (gap(i, j) <= 40) continue; c.copy(P[j]).addScaledVector(N[j], R[j]); const lim = R[j] + m; if (c.distanceToSquared(p) < lim * lim) return false; } return true; };
   const sideClear = (i, sd) => {
     bx.crossVectors(T[i], N[i]); bx.y = 0; bx.normalize(); tr.surf(i, sd * Math.min(A[i], PI / 2), 0, q).addScaledVector(bx, sd * 14); const y0 = q.y;
-    for (let dy = -60; dy <= 60; dy += 20) { q.y = Math.max(water, y0 + dy); if (!far(i, q, 42)) return false; } return true; // room for the structure and for its fall
+    for (let dy = -60; dy <= 60; dy += 20) { q.y = Math.max(floor, y0 + dy); if (!far(i, q, 42)) return false; } return true; // room for the structure and for its fall
   };
   for (let i = 0; i < n; i += 4) {
-    if (i % 16 === 8 || Math.min(i, n - i) * ds < 70) continue; // lamp posts stand at 8 mod 16, and the grid stays clear
+    if (i % 16 === 8 || Math.min(i, n - i) * ds < 70 || !inClear(i)) continue; // lamp posts stand at 8 mod 16, and the grid stays clear
     let ok = true, km = 0, before = 0; for (let d = -8; d <= 8; d++) { const j = mod(i + d, n); if (!okAt(j)) ok = false; km = Math.max(km, K[j].length()); } if (!ok) continue;
     const sides = [-1, 1].filter(sd => sideClear(i, sd)); if (!sides.length) continue;
     for (let d = 1; d <= 130; d++) if (A[mod(i - d, n)] < 2.6) before++;
-    cand.push({ i, sides, before, A: A[i], type: null, portal: false, side: 0, span: A[i] < 1.4 && A[i] > .7 && N[i].y > .97 && Math.abs(T[i].y) < .12 && km < .006 && sides.length === 2 });
+    cand.push({ i, sides, before, A: A[i], type: null, portal: false, side: 0, span: A[i] < 1.4 && A[i] > .25 && N[i].y > .97 && Math.abs(T[i].y) < .12 && km < .006 && sides.length === 2 });
   }
-  if (!cand.length) return picked;
+  if (!cand.length) return [];
   // showpiece: the site with the longest open run-up, so it is seen from far off
   let show = null, best = -1e9; for (const cd of cand) { const sc = cd.before - (cd.A > 1.45 ? 200 : 0) - (Math.min(cd.i, n - cd.i) * ds < 160 ? 80 : 0); if (sc > best) { best = sc; show = cd; } }
-  show.type = 'tower'; picked.push(show);
+  if (opt.show) { show.type = 'tower'; picked.push(show); }
   // a sentinel at every pipe mouth
   for (let i = 0; i < n; i++) {
-    if ((A[i] < 2.6) === (A[(i + 1) % n] < 2.6)) continue; let bc = null, bd = 70;
+    if ((A[i] < 2.6) === (A[(i + 1) % n] < 2.6) || real() >= (opt.want === undefined ? 12 : opt.want)) continue; let bc = null, bd = 70;
     for (const cd of cand) { const d = gap(cd.i, i); if (d < bd && !picked.some(p => gap(p.i, cd.i) < 24)) { bd = d; bc = cd; } }
     if (bc) { bc.portal = true; picked.push(bc); }
   }
   // fill the rest of the lap, always taking the candidate farthest from everything already chosen
-  const want = clamp(picked.length + 6, 8, 12);
-  for (const minGap of [60, 36]) while (picked.length < (minGap > 40 ? want : 8)) { // spread out; pack tighter only if the track is short of open channel
+  const want = opt.want === undefined ? clamp(real() + 6, 8, 12) : opt.want;
+  for (const minGap of [60, 36]) while (real() < (minGap > 40 ? want : Math.min(want, 8))) { // spread out; pack tighter only if the track is short of open channel
     let bc = null, bd = 0; for (const cd of cand) { if (picked.includes(cd)) continue; let d = 1e9; for (const p of picked) d = Math.min(d, gap(p.i, cd.i)); if (d > bd) { bd = d; bc = cd; } }
     if (!bc || bd * ds < minGap) break; picked.push(bc);
   }
-  picked.sort((a, b) => a.i - b.i);
+  const out = picked.filter(p => !p.fake).sort((a, b) => a.i - b.i);
   // deal types from a balanced queue; spans only where the channel is level, straight and clear on both sides
   const queue = ['gantry', 'pump', 'pipes', 'tank', 'stack', 'gantry', 'tank', 'pipes', 'pump', 'stack', 'gantry', 'pump', 'pipes', 'tank', 'stack'], isSpan = t => t === 'gantry' || t === 'pipes'; let sd = 1;
-  for (const p of picked) {
+  for (const p of out) {
     if (p.type === 'tower') { let turn = 0; bx.crossVectors(T[p.i], N[p.i]); for (let d = 0; d < 60; d++) turn += K[mod(p.i + d, n)].dot(bx); p.side = p.sides.length === 2 ? (turn > 0 ? -1 : 1) : p.sides[0]; continue; }
     const k = queue.findIndex(t => p.span || !isSpan(t)); p.type = k < 0 ? 'pump' : queue.splice(k, 1)[0];
     if (!isSpan(p.type)) { sd = -sd; p.side = p.sides.length === 2 ? sd : p.sides[0]; }
   }
-  return picked;
+  return out;
 }
 
 /* ---------- construction ---------- */
 function dsBuild(tr) {
   dsSeed = 1 + Math.round(tr.len * 13) % 90001;
-  const water = tr.water === undefined ? dsWATER : tr.water, P = dsPAL, H = dsHOT;
-  const D = { structs: [], bodies: [], rub: [], rubNext: 0, live: [], haz: [], cnt: [0, 0, 0], pulse: [], mesh: [], group: new T3.Group(), targets: [], water, show: null, scripted: false, dirty: false };
+  const def = tr.def || {}, floor = isFinite(def.ground) ? def.ground : isFinite(tr.water) ? tr.water : dsWATER, P = dsPAL, H = dsHOT; // what the structures stand in: desert ground or flood water
+  const D = { structs: [], bodies: [], rub: [], rubNext: 0, live: [], haz: [], cnt: [0, 0, 0], pulse: [], mesh: [], group: new T3.Group(), targets: [], floor, show: null, scripted: false, dirty: false };
   const QX = new T3.Quaternion().setFromAxisAngle(V(0, 0, 1), -PI / 2), QZ = new T3.Quaternion().setFromAxisAngle(V(1, 0, 0), PI / 2);
   let S = null, cur = null;
   const site = (cd, gapOut, lean) => { // structure frame at track sample i: beside the channel (side +-1) or centred over it (side 0)
@@ -1717,18 +1950,36 @@ function dsBuild(tr) {
     const X = bx.clone().multiplyScalar(side < 0 ? -1 : 1), Z = V().crossVectors(X, dsUp), O = V();
     if (side) { O.copy(side > 0 ? wR : wL).addScaledVector(X, gapOut); O.y = (side > 0 ? lipR : lipL).y; } else { O.copy(wR).add(wL).multiplyScalar(.5); O.y = Math.max(lipR.y, lipL.y); }
     const M = new T3.Matrix4().makeBasis(X, dsUp, Z); if (lean) M.multiply(new T3.Matrix4().makeRotationZ(lean));
-    const q = new T3.Quaternion().setFromRotationMatrix(M); M.setPosition(O); const inv = M.clone().invert();
-    S = { type: cd.type, i, s: i * tr.ds, side, A, M, q, depth: (O.y - water + 2) / Math.cos(lean || 0) + (lean ? 3 : 0), half: Math.hypot(wR.x - wL.x, wR.z - wL.z) / 2, lips: { '1': lipR.clone().applyMatrix4(inv), '-1': lipL.clone().applyMatrix4(inv) },
-      bodies: [], st: 0, ang: 0, om: 0, k: 1, lean: .12 + (lean || 0), left: 0, kept: 0, bigs: 0, t: 0, rum: 0, arm: true, top: 40, cx: 0, legX: 0, legTop: 0, pivot: V(), axis: V(), zAxis: Z.clone(), weak: null, target: null, probes: [], show: false };
+    M.setPosition(O);
+    mkS(cd.type, i, side, M, Z, Math.max(3, (O.y - floor + 2) / Math.cos(lean || 0) + (lean ? 3 : 0)), floor); S.lean += lean || 0; S.half = Math.hypot(wR.x - wL.x, wR.z - wL.z) / 2; S.reach = gapOut + S.half; return S;
+  };
+  const lmGeo = lm => { // where a landmark sits relative to the track: nearest sample, signed lateral offset, and whether it stands over the track itself
+    const p = dsLmPos(lm); let i = 0;
+    if (isFinite(lm.s)) i = mod(Math.round(lm.s / tr.ds), tr.n); else { let bd = 1e18; for (let j = 0; j < tr.n; j++) { const d = tr.P[j].distanceToSquared(p); if (d < bd) { bd = d; i = j; } } }
+    const bx = V().crossVectors(tr.T[i], tr.N[i]); bx.y = 0; bx.normalize(); const az = V().crossVectors(bx, dsUp), rel = p.clone().sub(tr.P[i]), lat = rel.dot(bx), A = tr.A[i];
+    const lipLat = Math.abs(tr.surf(i, Math.min(A, PI / 2), 0, V()).sub(tr.P[i]).dot(bx));
+    return { p, i, bx, az, rel, lat, A, lipLat, side: lat < 0 ? -1 : 1, over: Math.abs(lat) < lipLat + 2 };
+  };
+  const siteAt = (lm, type, halfW) => { // frame for a landmark beside the track: base on the ground at lm.pos, local x = 0 at its channel-side edge
+    const g = lmGeo(lm), inner = Math.max(Math.abs(g.lat) - halfW, g.lipLat + 4); // never closer than 4 m to the lip
+    const X = g.bx.clone().multiplyScalar(g.side), Z = V().crossVectors(X, dsUp), O = tr.P[g.i].clone().addScaledVector(X, inner).addScaledVector(g.az, clamp(g.rel.dot(g.az), -30, 30)); O.y = g.p.y;
+    const M = new T3.Matrix4().makeBasis(X, dsUp, Z); M.setPosition(O);
+    mkS(type, g.i, g.side, M, Z, 3, g.p.y - .5); S.lm = true; S.cx = halfW; S.far = inner - g.lipLat; S.reach = inner; return S;
+  };
+  const mkS = (type, i, side, M, Z, depth, flr) => { // the structure record. M must already carry its position.
+    const A = tr.A[i], q = new T3.Quaternion().setFromRotationMatrix(M), inv = M.clone().invert();
+    S = { type, i, s: i * tr.ds, side, A, M, q, depth, half: 0, lips: { '1': tr.surf(i, A, 0, V()).applyMatrix4(inv), '-1': tr.surf(i, -A, 0, V()).applyMatrix4(inv) }, floor: flr, lm: false, ghost: false, far: 4, reach: 18, aim: 0, aimS: i * tr.ds, aimA: A,
+      bodies: [], st: 0, ang: 0, om: 0, k: 1, lean: .12, left: 0, kept: 0, bigs: 0, t: 0, rum: 0, arm: true, top: 40, cx: 0, legX: 0, legTop: 0, pivot: V(), axis: V(), zAxis: Z.clone(), weak: null, target: null, probes: [], show: false };
     D.structs.push(S); return S;
   };
   const body = (cx, cy, cz, hx, hy, hz, flag) => { cur = dsMkBody(S, cx, cy, cz, hx, hy, hz); cur.fixed = flag === 1; cur.keep = flag === 2; cur.i = S.i; S.bodies.push(cur); D.bodies.push(cur); return cur; };
-  const part = (kind, x, y, z, sx, sy, sz, col, q, k) => { const p = { kind, idx: D.cnt[kind]++, col, k: k || 1, lm: new T3.Matrix4().compose(V(x - cur.c.x, y - cur.c.y, z - cur.c.z), q || dsQI, V(sx, sy, sz)) }; cur.parts.push(p); return p; };
+  const part = (kind, x, y, z, sx, sy, sz, col, q, k) => { const p = { kind, idx: D.cnt[kind]++, col, k: k || 1, fire: false, lm: new T3.Matrix4().compose(V(x - cur.c.x, y - cur.c.y, z - cur.c.z), q || dsQI, V(sx, sy, sz)) }; cur.parts.push(p); return p; };
   const box = (x, y, z, sx, sy, sz, col) => part(0, x, y, z, sx, sy, sz, col);
   const cyl = (x, y, z, r, len, ax, col) => part(1, x, y, z, r, len, r, col, ax === 0 ? QX : ax === 2 ? QZ : dsQI); // ax: 0 along X, 1 upright, 2 along Z
   const glo = (x, y, z, sx, sy, sz, col, k) => part(2, x, y, z, sx, sy, sz, col, null, k);
+  const tilt = (x, y, z, sx, sy, sz, col, ang, ax) => part(0, x, y, z, sx, sy, sz, col, new T3.Quaternion().setFromAxisAngle(ax ? V(1, 0, 0) : V(0, 0, 1), ang)); // box rolled about local Z (or X): roof slopes, swept fins
   const beam = (x1, y1, z1, x2, y2, z2, t, col, kind) => { const d = V(x2 - x1, y2 - y1, z2 - z1), l = d.length(); return part(kind || 0, (x1 + x2) / 2, (y1 + y2) / 2, (z1 + z2) / 2, t, l, t, col, new T3.Quaternion().setFromUnitVectors(dsUp, d.divideScalar(l))); };
-  const pulse = (p, mode, ph) => { D.pulse.push({ p, S, mode, ph: ph || dsRnd() * 6 }); return p; };
+  const pulse = (p, mode, ph) => { D.pulse.push({ p, S, mode, ph: ph || dsRnd() * 6 }); p.fire = mode === 3; return p; }; // mode 1 brace flash, 2 beacon blink, 3 flame
   const brace = (x, y, z, sg) => { // the marked weak support: alarm-red strut from the structure down to the channel lip
     const l = S.lips[sg], y2 = l.y + .5; body((x + l.x) / 2, (y + y2) / 2, (z + l.z) / 2, 1.2, Math.max(1.2, Math.abs(y - y2) / 2), 1.2); cur.brk = 0;
     beam(x, y, z, l.x, y2, l.z, .8, P.dark);
@@ -1740,6 +1991,10 @@ function dsBuild(tr) {
     const w = (x, y, z) => V(x, y, z).applyMatrix4(S.M); S.top = top; S.k = clamp(45 / top, .7, 1.5);
     S.target = { pos: w(tx, ty, tz), alive: true, r: 12, kind: S.type, ds: S }; D.targets.push(S.target);
     S.probes.push(S.target.pos, w(S.cx, top * .5, 0), w(S.cx, 3, 0)); if (S.weak) S.probes.push(S.weak.pos);
+    if (S.far < 90) S.probes.push(tr.P[S.i].clone().addScaledVector(tr.N[S.i], 3), S.lips['1'].clone().applyMatrix4(S.M), S.lips['-1'].clone().applyMatrix4(S.M)); // a blast on the track beside it counts
+    if (S.side && S.reach < 80) { // too far back or too low to simply topple into the channel: a share of its pieces is hurled at it instead
+      const short = (S.reach - .42 * top) / Math.sqrt(2 * (top + 8) / dsGRAV), need = Math.max(short > 5 ? short / 15 : 0, S.lips[S.side].y > .3 * top ? 1 : 0); S.aim = need > 0 ? clamp(.35 + .4 * need, 0, .8) : 0;
+    }
     for (const b of S.bodies) { b.rest.copy(b.c).applyMatrix4(S.M); if (S.side && !b.fixed && b.brk) b.brk = clamp(lerp(.46, .12, b.c.y / top) + (dsRnd() - .5) * .16, .03, .55); }
   };
   const win = () => { const r = dsRnd(); return r < .68 ? H.so : r < .86 ? H.cy : H.wh; };
@@ -1857,8 +2112,105 @@ function dsBuild(tr) {
       body(4, ty + 9, 5, .6, 5.4, .6); box(4, ty + 9, 5, .6, 10.8, .6, P.steel); box(4, ty + 11, 5, 3, .3, .3, P.steel); pulse(glo(4, ty + 14.8, 5, 1.5, 1.5, 1.5, H.al), 2);
       brace(1, 10, 0, S.side); done(ty + 15, 0, 9, 0); S.target.r = 20;
     },
+    ctower(lm) { // landmark: airfield control tower, slim shaft with a flared glass cab, radar bar and mast
+      const h = clamp(+lm.h || 44, 24, 90), W = 6.4, cx = 5.2, cabY = h - 15; siteAt(lm, 'ctower', cx); const tiers = Math.max(2, Math.round((cabY - 5.2) / 6)), th = (cabY - 5.2) / tiers;
+      body(cx, -1.5, 0, 7, 1.5, 7, 1); box(cx + 1, -1.5, 0, 14, 3, 13, P.conc);
+      body(cx + 1.2, 2.6, 0, 6.3, 2.6, 6); box(cx + 1.2, 2.6, 0, 12.6, 5.2, 12, P.sand); box(cx + 1.2, 5.4, 0, 13.2, .5, 12.6, P.dark); glo(cx - 5.2, 3, 0, .25, 1.3, 8, H.so, .5);
+      for (let k = 0; k < tiers; k++) {
+        const y = 5.2 + (k + .5) * th; body(cx, y, 0, W / 2, th / 2, W / 2); box(cx, y, 0, W, th, W, k === tiers - 1 ? P.rust : k % 2 ? P.pale : P.sand); box(cx, y - th / 2 + .25, 0, W + .5, .5, W + .5, P.dark); glo(cx - W / 2 - .08, y, 0, .2, th * .5, 1.1, H.cy, .5);
+      }
+      for (const ix of [-1, 1]) for (const iz of [-1, 1]) {
+        const x = cx + ix * 3.3, z = iz * 3.3; body(x, cabY + 3.4, z, 3.3, 3.4, 3.3); box(x, cabY + .4, z, 7.4, .8, 7.4, P.dark); box(x, cabY + 3.2, z, 5.6, 4.8, 5.6, P.steel); box(x, cabY + 6.2, z, 6.9, .8, 6.9, P.pale);
+        glo(cx + ix * 6.15, cabY + 3.5, z, .25, 2.6, 5.4, H.cy, .8); glo(x, cabY + 3.5, iz * 6.15, 5.4, 2.6, .25, H.cy, .8);
+      }
+      body(cx, cabY + 8, 0, 2.4, 1.4, 2.4); box(cx - 1.2, cabY + 7.6, 1, 2.4, 2, 2.4, P.steel); box(cx + 1.2, cabY + 8.6, -1, 4, .5, 1.4, P.pale); box(cx + 1.2, cabY + 7.5, -1, .4, 1.8, .4, P.steel);
+      const my = cabY + 6.6, ml = Math.max(4, h - my); body(cx + 1.5, my + ml / 2, 1.5, .5, ml / 2, .5); box(cx + 1.5, my + ml / 2, 1.5, .5, ml, .5, P.steel); pulse(glo(cx + 1.5, my + ml + .6, 1.5, 1.3, 1.3, 1.3, H.al), 2);
+      if (S.far < 14) brace(cx - W / 2, 9, 0, S.side); done(my + ml + 1, cx - W / 2, 8, 0);
+    },
+    tailfin(lm) { // landmark: scrapped airliner. Rear fuselage on the ground, swept fin standing broadside to the approach, tailplanes.
+      const h = clamp(+lm.h || 20, 12, 40), k = h / 20, cx = 10.5 * k; siteAt(lm, 'tailfin', cx); const fr = 2.9 * k, fy = fr * .9, liv = [P.rust, P.teal, P.haz][dsRnd() * 3 | 0];
+      body(cx, -1, 0, cx + 1, 1, 6 * k, 1); box(cx, -1.2, 0, 21 * k + 2, 2, 9 * k, P.sand);
+      body(8 * k, fy, 0, 6 * k, fr, fr, 2); cyl(8 * k, fy, 0, fr, 12 * k, 0, P.alu); cyl(2.1 * k, fy, 0, fr * .93, .4, 0, P.dark); for (const sz of [-1, 1]) box(8 * k, fy + .3 * k, sz * fr * .96, 11 * k, .5 * k, .3, liv);
+      body(17.5 * k, fy + .5 * k, 0, 3.5 * k, fr * .7, fr * .7, 2); cyl(17.5 * k, fy + .5 * k, 0, fr * .68, 7 * k, 0, P.alu); cyl(21.2 * k, fy + .6 * k, 0, fr * .34, 1.2 * k, 0, P.dark);
+      const n = 5, y0 = fy + fr * .8, sh = (h - y0) / n, sw = Math.atan2(6.3 * k, h - y0);
+      for (let j = 0; j < n; j++) {
+        const f = (j + .5) / n, ch = lerp(10, 4.4, f) * k, x = lerp(11.5, 17.8, f) * k, y = y0 + (j + .5) * sh; body(x, y, 0, ch / 2, sh / 2, .6 * k, 2);
+        tilt(x, y, 0, ch * Math.cos(sw), sh / Math.cos(sw) + .05, 1.1 * k, j >= n - 2 ? liv : P.alu, -sw); tilt(x + ch * .34, y, 0, .25, sh / Math.cos(sw), 1.16 * k, P.dark, -sw);
+        if (j === n - 1) pulse(glo(x + .5 * k, h + .4, 0, .8, .8, .8, H.al), 2);
+      }
+      for (const sz of [-1, 1]) { const z = sz * (fr * .6 + 4.2 * k); body(16.5 * k, fy + fr * .5, z, 2.6 * k, .4 * k, 4.2 * k, 2); box(16.5 * k, fy + fr * .5, z, 5.2 * k, .5 * k, 8.4 * k, P.alu); box(17 * k, fy + fr * .5, z + sz * 3.7 * k, 4 * k, .56 * k, k, liv); }
+      if (S.far < 14) brace(2.2 * k, fy, 0, S.side); done(h + 1, 2 * k, fy + 2, 0);
+    },
+    hangar(lm) { // landmark: steel-framed hangar, pitched roof, tall door panels facing the track
+      const h = clamp(+lm.h || 16, 9, 30), Dp = h * 1.7, Ln = h * 2.2, cx = Dp / 2; siteAt(lm, 'hangar', cx); const bays = 4, bl = Ln / bays, eave = h * .62, ra = Math.atan2(h - eave, cx), rl = cx / Math.cos(ra) + .4;
+      body(cx, -1, 0, cx + .5, 1, Ln / 2 + .5, 1); box(cx, -1, 0, Dp + 1, 2, Ln + 1, P.conc);
+      for (let j = 0; j < bays; j++) for (const ix of [0, 1]) {
+        const z = -Ln / 2 + (j + .5) * bl, sgx = ix ? -1 : 1, x0 = ix ? Dp : 0, xm = cx - sgx * cx / 2; body(xm, h / 2, z, cx / 2, h / 2, bl / 2);
+        if (ix) box(Dp - .25, eave / 2, z, .5, eave, bl, P.rust); else { box(.25, eave * .52, z, .5, eave * .9, bl * .84, j % 2 ? P.pale : P.sand); box(.25, eave - .4, z, .7, .8, bl, P.dark); }
+        tilt(xm, (eave + h) / 2, z, rl, .45, bl, j % 2 ? P.pale : P.alu, sgx * ra);
+        box(x0 + sgx * .7, eave / 2, z - bl / 2 + .35, .8, eave, .7, P.steel); beam(x0 + sgx * .7, eave, z - bl / 2 + .35, cx, h - .4, z - bl / 2 + .35, .6, P.steel); glo(xm, eave - 1.2, z, 1.8, .3, 1.8, H.so, .7);
+      }
+      for (const sz of [-1, 1]) for (const ix of [0, 1]) { const xm = cx + (ix ? 1 : -1) * cx / 2; body(xm, h * .4, sz * Ln / 2, cx / 2, h * .4, .5); box(xm, eave / 2, sz * Ln / 2, cx, eave, .5, P.rust); box(cx + (ix ? 1 : -1) * cx * .3, eave + (h - eave) * .3, sz * Ln / 2, cx * .6, (h - eave) * .6, .5, P.rust); }
+      body(cx, h + 2.2, 0, .5, 2.4, .5); box(cx, h + 2, 0, .4, 4.4, .4, P.steel); pulse(glo(cx, h + 4.6, 0, 1.1, 1.1, 1.1, H.al), 2);
+      if (S.far < 14) brace(.3, eave * .5, 0, S.side); done(h + 5, 0, eave * .6, 0);
+    },
+    wtower(lm) { // landmark: water tower, a banded tank on four braced legs
+      const h = clamp(+lm.h || 50, 24, 80), cx = 8; siteAt(lm, 'wtower', cx); const tankH = Math.min(15, h * .3), legTop = h - tankH - 3, tiers = Math.max(2, Math.round(legTop / 10)), th = legTop / tiers;
+      body(cx, -1.5, 0, 7.5, 1.5, 7.5, 1); for (const ix of [-1, 1]) for (const iz of [-1, 1]) box(cx + ix * 5.5, -1.5, iz * 5.5, 2.6, 3, 2.6, P.conc);
+      for (let t = 0; t < tiers; t++) for (const iz of [-1, 1]) {
+        const y = (t + .5) * th, z = iz * 5.5; body(cx, y, z, 6.2, th / 2, .9); for (const ix of [-1, 1]) box(cx + ix * 5.5, y, z, 1, th, 1, P.steel);
+        beam(cx - 5.5, y - th / 2 + .3, z, cx + 5.5, y + th / 2 - .3, z, .5, P.steel); beam(cx + 5.5, y - th / 2 + .3, z, cx - 5.5, y + th / 2 - .3, z, .5, P.steel); box(cx, y + th / 2 - .3, z, 12, .6, .8, P.dark);
+        if (iz > 0) cyl(cx, y, 0, .9, th, 1, P.rust);
+      }
+      body(cx, legTop + .5, 0, 7.8, .5, 7.8); cyl(cx, legTop + .5, 0, 8.2, 1, 1, P.dark);
+      for (let d = 0; d < 2; d++) { const y = legTop + 1 + (d + .5) * tankH / 2; body(cx, y, 0, 7.6, tankH / 4, 7.6); cyl(cx, y, 0, 7.6, tankH / 2, 1, d ? P.pale : P.sand); cyl(cx, y + tankH / 4 - .25, 0, 7.85, .5, 1, P.rust); glo(cx - 7.72, y, 0, .3, tankH * .4, 1.4, H.cy, .8); }
+      body(cx, h - .8, 0, 6, 1.4, 6); cyl(cx, h - 1.5, 0, 7.8, .7, 1, P.dark); cyl(cx, h - .5, 0, 4.5, 1.2, 1, P.rust); box(cx, h + 1.6, 0, .4, 3, .4, P.steel); pulse(glo(cx, h + 3.4, 0, 1.2, 1.2, 1.2, H.al), 2);
+      if (S.far < 14) brace(cx - 5.5, 8, -5.5, S.side); done(h + 4, cx - 7.6, legTop * .5, 0);
+    },
+    rooffin(lm) { // landmark: tail fin of a hull the track runs through. Only the fin is built, standing on the hull roof; it goes over the side.
+      const g = lmGeo(lm), i = g.i, topY = tr.P[i].y + tr.R[i] * (1 - Math.cos(Math.min(g.A, PI))) + .2, hh = clamp((+lm.h || 60) - (topY - g.p.y), 12, 60), k = hh / 17, liv = [P.rust, P.teal, P.haz][dsRnd() * 3 | 0];
+      const X = g.bx.clone(), Z = V().crossVectors(X, dsUp), O = tr.P[i].clone().addScaledVector(X, -1.2 * k); O.y = topY; const M = new T3.Matrix4().makeBasis(X, dsUp, Z); M.setPosition(O);
+      mkS('rooffin', i, 1, M, Z, 3, floor); S.lm = true; S.cx = 1.2 * k; S.far = 0; S.reach = 999; const n = 5, sh = hh / n, sw = Math.atan2(6.3 * k, hh);
+      body(1.2 * k, .6 * k, 2 * k, 1.2 * k, .7 * k, 8 * k); box(1.2 * k, .5 * k, 2 * k, 2 * k, 1.2 * k, 16 * k, P.alu); // dorsal fairing
+      for (let j = 0; j < n; j++) {
+        const f = (j + .5) / n, ch = lerp(10, 4.4, f) * k, z = lerp(0, 6.3, f) * k, y = (j + .5) * sh; body(1.2 * k, y, z, .6 * k, sh / 2, ch / 2, 2);
+        tilt(1.2 * k, y, z, 1.1 * k, sh / Math.cos(sw) + .05, ch * Math.cos(sw), j >= n - 2 ? liv : P.alu, sw, 1); if (j === n - 1) pulse(glo(1.2 * k, hh + .4, z + .5 * k, .9, .9, .9, H.al), 2);
+      }
+      done(hh + 1, 1.2 * k, hh * .3, 0);
+      for (let d = 0; d <= 36 && !S.aim; d++) for (const sg of [1, -1]) { const j = mod(i + sg * d, tr.n); if (tr.A[j] < 2.4) { S.aim = .7; S.aimS = j * tr.ds; S.aimA = tr.A[j]; break; } } // the nearest open stretch within 90 m takes the pieces
+    },
+    shed(lm) { // landmark: the hangar the track drives through. Portal frames straddle the channel; roof and cladding hang off them.
+      const g = lmGeo(lm); site({ i: g.i, side: 0, type: 'shed' }, 0); S.lm = true; S.floor = g.p.y - .5; S.lean = .2;
+      const lipH = Math.max(0, S.M.elements[13] - g.p.y), top = clamp((+lm.h || 30) - lipH, 16, 40), eave = Math.max(12, top * .6), X = S.legX = S.half + 6, bays = 4, bl = 9.5, Ln = bays * bl, ra = Math.atan2(top - eave, X), rl = X / Math.cos(ra) + .5, sgn = g.i % 32 ? 1 : -1; S.legTop = eave;
+      for (const sg of [-1, 1]) { body(sg * X, -lipH / 2 - .5, 0, 1, lipH / 2 + .5, Ln / 2 + 1, 1); for (let j = 0; j <= bays; j++) box(sg * X, -lipH / 2 - .5, -Ln / 2 + j * bl, 1.2, lipH + 1, 1.2, P.steel); box(sg * (X + .5), -lipH / 2 - .5, 0, .4, lipH + 1, Ln, P.rust); }
+      for (let j = 0; j < bays; j++) for (const sg of [-1, 1]) {
+        const z = -Ln / 2 + (j + .5) * bl, zc = z - bl / 2; body(sg * X, eave / 2, z, 1.2, eave / 2, bl / 2).leg = sg;
+        box(sg * X, eave / 2, zc, 1.2, eave, 1.2, P.steel); if (j === bays - 1) box(sg * X, eave / 2, z + bl / 2, 1.2, eave, 1.2, P.steel); box(sg * (X + .5), eave / 2, z, .4, eave, bl, j % 2 ? P.rust : P.sand); glo(sg * (X - .7), eave * .55, z, .2, 3, .6, H.so, .7);
+        body(sg * X / 2, (eave + top) / 2, z, X / 2, (top - eave) / 2 + 1, bl / 2); tilt(sg * X / 2, (eave + top) / 2 + .5, z, rl, .45, bl, j % 2 ? P.pale : P.alu, -sg * ra);
+        beam(sg * X, eave, zc, 0, top - .3, zc, .8, P.steel); if (j === bays - 1) beam(sg * X, eave, z + bl / 2, 0, top - .3, z + bl / 2, .8, P.steel); glo(sg * X * .45, eave + (top - eave) * .55 - 1, z, 2, .3, 2, H.so, .8);
+        if (!j && sg > 0) { box(0, top + 1.6, z, .4, 3, .4, P.steel); pulse(glo(0, top + 3.4, z, 1.2, 1.2, 1.2, H.al), 2); }
+      }
+      brace(sgn * (X - .9), 9, 0, sgn); done(top + 4, 0, eave, 0);
+    },
+    generic(lm) { // landmark of a kind this module does not know: a plain service tower of the stated height
+      const h = clamp(+lm.h || 36, 16, 90), W = 7, cx = 4.5, capY = h - 8; siteAt(lm, 'generic', cx); const tiers = Math.max(2, Math.round(capY / 6)), th = capY / tiers;
+      body(cx, -1.5, 0, 5, 1.5, 5, 1); box(cx, -1.5, 0, 10, 3, 10, P.conc);
+      for (let k = 0; k < tiers; k++) { const y = (k + .5) * th; body(cx, y, 0, W / 2, th / 2, W / 2); box(cx, y, 0, W, th, W, k % 2 ? P.conc : P.sand); box(cx, y - th / 2 + .3, 0, W + .6, .6, W + .6, P.dark); if (dsRnd() < .7) glo(cx - W / 2 - .1, y + .5, 0, .3, 1.1, W * .6, H.so, .6); }
+      for (const ix of [-1, 1]) for (const iz of [-1, 1]) { const x = cx + ix * 2.4, z = iz * 2.4; body(x, capY + 2.5, z, 2.4, 2.5, 2.4); box(x, capY + 2.5, z, 4.8, 5, 4.8, P.dark); glo(cx + ix * 4.85, capY + 3, z, .25, 1.2, 4, H.cy); glo(x, capY + 3, iz * 4.85, 4, 1.2, .25, H.cy); }
+      body(cx, capY + 6.5, 0, .4, 1.5, .4); box(cx, capY + 6.5, 0, .5, 3, .5, P.steel); pulse(glo(cx, capY + 8.4, 0, 1.2, 1.2, 1.2, H.al), 2);
+      if (S.far < 14) brace(cx - W / 2, 7, 0, S.side); done(h + 1, cx - W / 2, 7, 0);
+    },
   };
-  for (const cd of dsPlan(tr, water)) types[cd.type](cd);
+  // landmarks handed over by the track come first and the tallest becomes the showpiece; procedural structures then make the count up
+  const src = Array.isArray(tr.landmarks) ? tr.landmarks : def.landmarks, lms = Array.isArray(src) ? src.filter(l => l && l.pos && isFinite(dsLmPos(l).lengthSq())).slice(0, 16) : [];
+  const kinds = new Map([['tower', 'ctower'], ['tailfin', 'tailfin'], ['hangar', 'hangar'], ['watertower', 'wtower']]);
+  for (const lm of lms) {
+    const g = lmGeo(lm); let ty = kinds.get(lm.kind) || 'generic';
+    if (g.over && ty === 'tailfin' && g.A >= 2) ty = 'rooffin'; else if (g.over && ty === 'hangar' && g.A < 1.6 && tr.N[g.i].y > .95) ty = 'shed'; // standing on the track itself: fin on the hull roof, hangar astride the channel
+    types[ty](lm); S.ghost = def.dsGhost === true || lm.ghost === true; S.target.kind = lm.kind || 'tower'; }
+  if (lms.length) { let tall = D.structs[0]; for (const st of D.structs) if (st.top > tall.top) tall = st; tall.show = true; tall.target.r = 20; D.show = tall; }
+  const fill = !lms.length ? undefined : def.dsProcedural === false ? 0 : Math.max(0, 8 - lms.length);
+  if (fill !== 0) for (const cd of dsPlan(tr, floor, { show: !lms.length, want: fill, avoid: D.structs.map(st => st.i) })) types[cd.type](cd);
 
   // rubble pool: single lit boxes, sized and coloured when a body shatters
   S = null; for (let k = 0; k < dsNRUB; k++) { const b = dsMkBody(null, 0, 0, 0, 1, 1, 1); b.rub = true; b.st = 6; b.parts.push({ kind: 0, idx: D.cnt[0]++, col: new T3.Color(), k: 1, lm: new T3.Matrix4() }); D.rub.push(b); }
@@ -1870,7 +2222,10 @@ function dsBuild(tr) {
 /* ---------- instance writes ---------- */
 function dsWrite(D, b) { dsMa.compose(b.pos, b.q, dsUnit); for (const p of b.parts) { dsMb.multiplyMatrices(dsMa, p.lm); D.mesh[p.kind].setMatrixAt(p.idx, dsMb); } D.dirty = true; }
 function dsHide(D, b) { for (const p of b.parts) D.mesh[p.kind].setMatrixAt(p.idx, dsNone); D.dirty = true; }
-function dsGlow(D, b, lf) { for (const p of b.parts) if (p.kind === 2) D.mesh[2].setColorAt(p.idx, dsCol.copy(p.col).multiplyScalar(p.k * lf)); }
+function dsTint(p, lf) { // colour of a glow part at light factor lf: HDR lamp at night, glass or paint under the sun (fire always burns)
+  return dsDay && !p.fire ? dsCol.copy(p.col === dsHOT.al ? dsDAYPAINT : dsDAYGLASS).multiplyScalar(Math.min(1, .6 + .5 * p.k) * (.55 + .45 * Math.min(1, lf))) : dsCol.copy(p.col).multiplyScalar(p.k * lf);
+}
+function dsGlow(D, b, lf) { for (const p of b.parts) if (p.kind === 2) D.mesh[2].setColorAt(p.idx, dsTint(p, lf)); }
 function dsPose(b) { const S = b.S; dsQa.setFromAxisAngle(S.axis, S.ang); b.pos.copy(b.rest).sub(S.pivot).applyQuaternion(dsQa).add(S.pivot); b.q.copy(dsQa).multiply(S.q); }
 function dsUnhaz(D, b) {
   const H = SD.hazards, k = H.indexOf(b.hz), j = D.haz.indexOf(b);
@@ -1879,7 +2234,7 @@ function dsUnhaz(D, b) {
 function dsGone(D, b) { dsUnhaz(D, b); b.st = 6; dsHide(D, b); }
 function dsRestore(D, S) { // put one structure back together
   S.st = 0; S.ang = S.om = S.t = 0; S.left = S.kept = S.bigs = 0; S.arm = true; S.target.alive = true;
-  for (const b of S.bodies) { if (b.hz) dsUnhaz(D, b); b.st = 0; b.n = 0; b.fl = 0; b.pos.copy(b.rest); b.q.copy(S.q); dsWrite(D, b); dsGlow(D, b, 1); for (const p of b.parts) if (p.kind < 2) D.mesh[p.kind].setColorAt(p.idx, p.col); }
+  for (const b of S.bodies) { if (b.hz) dsUnhaz(D, b); b.st = 0; b.n = 0; b.fl = 0; b.pos.copy(b.rest); b.q.copy(S.q); if (S.ghost) dsHide(D, b); else dsWrite(D, b); dsGlow(D, b, 1); for (const p of b.parts) if (p.kind < 2) D.mesh[p.kind].setColorAt(p.idx, p.col); }
 }
 function dsReset(D) {
   for (const b of D.live) b.live = false; D.live.length = 0;
@@ -1951,20 +2306,29 @@ function dsStepBody(D, b, dt) { // returns true when the body is finished and le
   if (b.st === 1) { // still attached to the toppling structure
     if (S.st !== 1) return true; if (S.ang < b.brk) return false;
     dsPose(b); dsA.copy(b.pos).sub(S.pivot); b.vel.crossVectors(S.axis, dsA).multiplyScalar(S.om); rv(dsB, 3); b.vel.add(dsB).addScaledVector(S.zAxis, (Math.random() - .5) * (S.side ? 26 : 16)); rv(b.w, 1.8).addScaledVector(S.axis, S.om);
+    if (S.aim && Math.random() < S.aim) { // ballistic arc to a random spot on the channel beside the structure
+      track.toWorld(S.aimS + (Math.random() - .5) * 36, (Math.random() - .5) * 1.5 * Math.min(S.aimA, 1.2), 2, dsF).sub(b.pos); const tf = clamp(Math.hypot(dsF.x, dsF.z) / 26, .9, 2.2);
+      b.vel.set(dsF.x / tf, dsF.y / tf + .5 * dsGRAV * tf, dsF.z / tf);
+    }
     b.st = 2; b.t = 0; S.left--; dsSparks(b.pos, 5, b.rad * .6, 9, 2, .9, 2.2, 2.6); if (Math.random() < .5) dsPuff(b.pos, b.rad, 1, .07, 2.2);
     return false;
   }
   if (b.st === 2) {
     b.t += dt; b.vel.y -= dsGRAV * dt; b.pos.addScaledVector(b.vel, dt);
     const wl = b.w.length(); if (wl > 1e-3) { dsQa.setFromAxisAngle(dsA.copy(b.w).divideScalar(wl), wl * dt); b.q.premultiply(dsQa); }
-    if (b.pos.y < D.water + 1) { dsF.copy(b.pos); dsF.y = D.water + 1; dsSparks(dsF, 5 + b.rad * 3 | 0, b.rad, 12, 16 + b.rad * 2, .5, .8, .9); if (b.rad > 2) dsPuff(dsF, b.rad, 7, .09, 2.4); dsGone(D, b); return true; }
+
     if (b.t > 14) { dsGone(D, b); return true; }
     if (b.rad > 3 && !b.rub && Math.random() < dt * 5) dsPuff(b.pos, b.rad, 1, .07, 2.2); // dust trail
     if (b.rad > 1.6 && b.vel.y < -4) for (const c of SD.cars) { // falling masonry swats cars
       const rr = Math.min(b.rad, 4) + 1.5; if (!(c.dsCool > 0) && c.pos.distanceToSquared(b.pos) < rr * rr) { c.dsCool = 1.2; c.drag = Math.max(c.drag, .5); SD.blast(c, dsA.copy(b.vel).multiplyScalar(.3).addScaledVector(c.n, 7), 5); dsSparks(c.pos, 20, 1, 16, 6, 3.2, 1.4, .3); for (const v of SD.views) if (v.car === c) v.shake = 1.2; dsSfx('debris', 1, c.pos); }
     }
-    const L = track.locate(b.pos, b.i, dsLoc), f = L.f, r = L.r, R = f.R; b.i = L.i;
-    if (Math.abs(L.th) > f.A + .05) return false;
+    const L = track.locate(b.pos, b.i, dsLoc), f = L.f, r = L.r, R = f.R, inCh = Math.abs(L.th) <= f.A + .05, flr = S ? S.floor : D.floor; b.i = L.i;
+    if (b.pos.y < flr + 1 && !(inCh && r < R + 2)) { // missed the channel: into the flood water with a splash, or into the ground in a burst of dust
+      dsF.copy(b.pos); dsF.y = flr + 1;
+      if (dsDay || (S && S.lm)) { for (let k = b.rad > 2 ? 3 : 1; k > 0; k--) dsPuff(dsF, b.rad + 2, 5, .11, 2.8); } else { dsSparks(dsF, 5 + b.rad * 3 | 0, b.rad, 12, 16 + b.rad * 2, .5, .8, .9); if (b.rad > 2) dsPuff(dsF, b.rad, 7, .09, 2.4); }
+      dsGone(D, b); return true;
+    }
+    if (!inCh) return false;
     dsE.copy(f.b).multiplyScalar(L.x / r).addScaledVector(f.n, -L.y / r); const vr = b.vel.dot(dsE);
     if (r > R + .15) { // outside the shell: only the curled-over wall near a pipe mouth can be hit from here
       if (r - b.ext > R || vr >= 0) return false; b.pos.addScaledVector(dsE, R + b.ext - r); b.vel.addScaledVector(dsE, -1.3 * vr).multiplyScalar(.85); if (!b.n) { b.n = 1; dsImpact(b, -vr); } return false;
@@ -2016,10 +2380,10 @@ function dsHazStep(D, dt) { // settled debris: lifetime and car contact
 function dsTriggers(D, dt) {
   const R = SD.race, len = track.len;
   for (const c of SD.cars) if (c.dsCool > 0) c.dsCool -= dt;
-  for (const S of D.structs) { // a fast car riding the lip takes out the marked brace
+  for (const S of D.structs) { // a fast car scraping along the lip (within 2 m) takes out the marked brace
     if (S.st || !S.weak) continue;
     for (const c of SD.cars) {
-      if (!c.on || Math.abs(c.vs) < 38 || c.th * S.weak.sg < S.A - 2.4 / track.R[S.i]) continue; const g = mod(S.s - c.s + len / 2, len) - len / 2; if (Math.abs(g) > 3.2) continue;
+      if (!c.on || Math.abs(c.vs) < 38 || c.th * S.weak.sg < S.A - 2 / track.R[S.i]) continue; const g = mod(S.s - c.s + len / 2, len) - len / 2; if (Math.abs(g) > 3.2) continue;
       c.vs *= .8; c.drag = Math.max(c.drag, .3); c.scrape = Math.max(c.scrape, 30); dsCollapse(S, null); break;
     }
   }
@@ -2038,11 +2402,14 @@ function dsTriggers(D, dt) {
 }
 
 /* ---------- wiring ---------- */
-SD.on('track', tr => { if (dsCur) scene.remove(dsCur.group); dsCur = tr.dsSet || (tr.dsSet = dsBuild(tr)); scene.add(dsCur.group); dsReset(dsCur); SD.targets = dsCur.targets; });
+SD.on('track', tr => {
+  dsDay = !!(SD.env && SD.env.rain === 0); dsDust.material.blending = dsDay ? T3.NormalBlending : T3.AdditiveBlending; dsDust.material.needsUpdate = true; dsDL.fill(0);
+  if (dsCur) scene.remove(dsCur.group); dsCur = tr.dsSet || (tr.dsSet = dsBuild(tr)); scene.add(dsCur.group); dsReset(dsCur); SD.targets = dsCur.targets;
+});
 SD.on('raceSetup', () => { if (dsCur) dsReset(dsCur); for (const c of SD.pool) c.dsCool = 0; });
 SD.on('explosion', (pos, radius) => {
   const D = dsCur; if (!D || !pos) return; const rad = radius || 12;
-  for (const S of D.structs) { if (S.st) continue; for (const p of S.probes) if (p.distanceTo(pos) < rad + 10) { dsCollapse(S, pos); break; } }
+  for (const S of D.structs) { if (S.st) continue; for (const p of S.probes) if (p.distanceTo(pos) < rad + 12) { dsCollapse(S, pos); break; } }
   for (let k = D.haz.length - 1; k >= 0; k--) { const b = D.haz[k]; if (b.pos.distanceTo(pos) > rad + b.hr) continue; dsSparks(b.pos, 16, b.rad * .5, 22, 8, 3.2, 1.4, .3); dsPuff(b.pos, b.rad, 5, .12, 2); dsGone(D, b); }
 });
 SD.on('step', dt => {
@@ -2060,20 +2427,20 @@ SD.on('step', dt => {
 SD.on('frame', dt => {
   const D = dsCur; if (!D) return; dsT += dt;
   for (const b of D.live) {
-    if (b.st === 6) continue; if (b.st === 1) dsPose(b); dsWrite(D, b);
+    if (b.st === 6) continue; if (b.st === 1) { if (b.S.ghost) continue; dsPose(b); } dsWrite(D, b);
     if (b.fl > 0) { b.fl -= dt; dsGlow(D, b, b.fl > 0 ? (Math.random() < .55 ? 1 : .08) : .04); }
   }
   for (const e of D.pulse) { // beacons blink, the weak brace flashes, flares flicker
     if (e.S.st) continue; const p = e.p, k = e.mode === 1 ? (Math.sin(dsT * 7 + e.ph) > 0 ? 1.15 : .3) : e.mode === 2 ? ((dsT * .9 + e.ph) % 1 < .45 ? 1 : .12) : .65 + Math.random() * .5;
-    D.mesh[2].setColorAt(p.idx, dsCol.copy(p.col).multiplyScalar(p.k * k));
+    D.mesh[2].setColorAt(p.idx, dsTint(p, k));
   }
   D.mesh[2].instanceColor.needsUpdate = true;
   if (D.dirty) { D.dirty = false; for (const m of D.mesh) m.instanceMatrix.needsUpdate = true; }
   for (let i = 0; i < dsNDUST; i++) { // dust: quick fade in, slow drift and fade out
-    const o = i * 3; if (dsDL[i] <= 0) { dsDC[o] = dsDC[o + 1] = dsDC[o + 2] = 0; continue; }
+    const o = i * 3, c = i * 4; if (dsDL[i] <= 0) { dsDC[c + 3] = 0; continue; }
     const u = Math.max(0, (dsDL[i] -= dt) / dsDM[i]), a = Math.min(1, (1 - u) * 7) * u * dsDB[i], dr = 1 - 1.2 * dt;
     dsDV[o] *= dr; dsDV[o + 1] *= dr; dsDV[o + 2] *= dr; dsDP[o] += dsDV[o] * dt; dsDP[o + 1] += dsDV[o + 1] * dt; dsDP[o + 2] += dsDV[o + 2] * dt;
-    dsDC[o] = .55 * a; dsDC[o + 1] = .66 * a; dsDC[o + 2] = .7 * a;
+    if (dsDay) { dsDC[c] = .96; dsDC[c + 1] = .85; dsDC[c + 2] = .66; dsDC[c + 3] = Math.min(.75, a * 4.5); } else { dsDC[c] = .55; dsDC[c + 1] = .66; dsDC[c + 2] = .7; dsDC[c + 3] = a; }
   }
   dsDustGeo.attributes.position.needsUpdate = true; dsDustGeo.attributes.color.needsUpdate = true;
 });
@@ -2875,13 +3242,13 @@ function updateCam(v, dt) { // chase camera: up follows the surface under the ca
     v.camF.lerp(tA, 1 - Math.exp(-6 * dt)).normalize(); camR.crossVectors(v.camF, v.camU).normalize();
     if (v.camU.dot(c.n) < -.9) v.camU.addScaledVector(camR, .08);
     v.camU.lerp(c.n, 1 - Math.exp(-5 * dt)).normalize();
-    v.fov += (66 + 24 * Math.min(1, sp01) + (bo ? 9 : 0) - v.fov) * Math.min(1, dt * 4); v.shake *= Math.exp(-6 * dt);
+    v.fov += (62 + 20 * Math.min(1, sp01) + (bo ? 8 : 0) - v.fov) * Math.min(1, dt * 4); v.shake *= Math.exp(-6 * dt);
   }
   tB.copy(v.camF); if (v.orbit) tB.applyAxisAngle(v.camU, Math.sin(SD.time * .21) * 2.4);
-  const dist = 10 + sp01 * 2.6 + (bo ? 1.2 : 0), sh = reduced || SD.state === 'paused' ? 0 : v.shake * .5 + (bo ? .05 : 0) + sp01 * sp01 * .03;
-  cam.position.copy(c.pos).addScaledVector(tB, -dist).addScaledVector(v.camU, 3.7);
+  const dist = 6.6 + sp01 * 2.2 + (bo ? 1 : 0), sh = reduced || SD.state === 'paused' ? 0 : v.shake * .5 + (bo ? .05 : 0) + sp01 * sp01 * .03;
+  cam.position.copy(c.pos).addScaledVector(tB, -dist).addScaledVector(v.camU, 2.7);
   cam.position.x += (Math.random() - .5) * sh; cam.position.y += (Math.random() - .5) * sh; cam.position.z += (Math.random() - .5) * sh;
-  cam.up.copy(v.camU); cam.lookAt(look.copy(c.pos).addScaledVector(tB, 12).addScaledVector(v.camU, 1.4)); cam.fov = v.fov; cam.updateProjectionMatrix();
+  cam.up.copy(v.camU); cam.lookAt(look.copy(c.pos).addScaledVector(tB, 12).addScaledVector(v.camU, 1.2)); cam.fov = v.fov * (cam.aspect > 2.4 ? .74 : 1); cam.updateProjectionMatrix(); // letterbox views (2 players) would otherwise see a fisheye strip
   return sp01;
 }
 function renderView(v, dt) { // scene to HDR target, bright pass, two blur rounds, composite into this view's screen rect
