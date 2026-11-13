@@ -75,14 +75,14 @@ const carNoPoint = m => { m.onBeforeCompile = s => { s.fragmentShader = s.fragme
 carNoPoint(carPart); carNoPoint(carGlass);
 
 /* ---- reflections: a tiny scene built from the track environment, prefiltered once per track load ---- */
-const carPmrem = new T3.PMREMGenerator(renderer), carEnvScene = new T3.Scene(); let carEnv = null;
+const carPmrem = new T3.PMREMGenerator(renderer), carEnvScene = new T3.Scene(); let carEnv = null, carGain = 1;
 function carMakeEnv() {
   const e = SD.env, S = carEnvScene, sky = new T3.Color(e.fog), hor = new T3.Color(e.sky), gnd = new T3.Color(e.ground), col = new T3.Color();
   const dark = 1 - carSS(.05, .3, sky.r * .3 + sky.g * .6 + sky.b * .1);
   while (S.children.length) { const o = S.children[0]; S.remove(o); o.geometry.dispose(); o.material.dispose(); }
   const card = (geo, r, g, b, x, y, z) => { const m = new T3.Mesh(geo, new T3.MeshBasicMaterial({ color: new T3.Color(r, g, b), side: T3.DoubleSide })); m.position.set(x, y, z); m.lookAt(0, 0, 0); S.add(m); };
   const dome = new T3.SphereGeometry(60, 24, 16), dp = dome.attributes.position, dc = new Float32Array(dp.count * 3);
-  hor.multiplyScalar(lerp(1.25, .3, dark));
+  if (dark < .5) { col.copy(sky); sky.copy(hor); hor.copy(col).multiplyScalar(1.25); } else hor.multiplyScalar(.3); // by day the fog colour is the horizon haze and the hemisphere colour the zenith; at night the fog is the black overhead
   for (let i = 0; i < dp.count; i++) { const t = dp.getY(i) / 60; if (t < 0) col.copy(gnd).lerp(hor, Math.pow(1 + t, 6)); else col.copy(sky).lerp(hor, Math.pow(1 - t, 3)); dc[i * 3] = col.r; dc[i * 3 + 1] = col.g; dc[i * 3 + 2] = col.b; }
   dome.setAttribute('color', new T3.BufferAttribute(dc, 3)); S.add(new T3.Mesh(dome, new T3.MeshBasicMaterial({ vertexColors: true, side: T3.BackSide })));
   const sun = new T3.Color(e.moon).multiplyScalar(e.moonI * lerp(7, 1.6, dark)), sd = V(e.moonDir[0], e.moonDir[1], e.moonDir[2]).normalize().multiplyScalar(50);
@@ -94,8 +94,8 @@ function carMakeEnv() {
     for (let i = 0; i < 8; i++) { const a = i * .785; card(new T3.PlaneGeometry(3, 1.2), 2 * k, 1 * k, .25 * k, Math.cos(a) * 45, 3, Math.sin(a) * 45); }
   }
   const rt = carPmrem.fromScene(S, .03); if (carEnv) carEnv.dispose(); carEnv = rt;
-  // the lights differ a lot between tracks: scale the car's albedo so full light lands just under the bloom threshold
-  const hs = new T3.Color(e.sky), sc = new T3.Color(e.moon), gain = clamp(.8 / (e.hemiI * Math.max(hs.r, hs.g, hs.b) + e.moonI * Math.max(sc.r, sc.g, sc.b)), .2, 1);
+  // the lights differ a lot between tracks: scale the car's albedo so full light lands just under the bloom threshold (a little over it where the track runs less bloom)
+  const hs = new T3.Color(e.sky), sc = new T3.Color(e.moon), gain = carGain = clamp((1.2 - .45 * clamp(e.bloom, 0, .9)) / (e.hemiI * Math.max(hs.r, hs.g, hs.b) + e.moonI * Math.max(sc.r, sc.g, sc.b)), .2, 1);
   for (const m of carEnvMats) { m.envMap = rt.texture; if (m !== carGlass) m.color.setScalar(gain); m.needsUpdate = true; }
 }
 SD.on('track', carMakeEnv);
@@ -325,7 +325,7 @@ function buildCar(sc) {
   if (!carTpl) carTpl = carTemplate(); if (!carEnv) carMakeEnv();
   const k = carCount++, g = carTpl.clone(), fx = { dT: 1, dB: 0, spin: 0, heat: 0, brk: 0, wheels: [], knuckles: [] };
   const liv = canvasTex(1024, 1024, c => carLiveryDraw(c, sc, k)); liv.encoding = T3.sRGBEncoding; carRedraw.push(() => { carLiveryDraw(liv.image.getContext('2d'), sc, k); liv.needsUpdate = true; });
-  const paint = carNoPoint(new T3.MeshPhysicalMaterial({ map: liv, normalMap: carNorm, clearcoatNormalMap: carNorm, roughness: .45, metalness: .1, clearcoat: 1, clearcoatRoughness: .12, envMap: carEnv.texture, envMapIntensity: .5 })); paint.color.copy(carPart.color); carEnvMats.push(paint);
+  const paint = carNoPoint(new T3.MeshPhysicalMaterial({ map: liv, normalMap: carNorm, clearcoatNormalMap: carNorm, roughness: .45, metalness: .1, clearcoat: 1, clearcoatRoughness: .12, envMap: carEnv.texture, envMapIntensity: .5 })); paint.color.copy(carPart.color); carEnvMats.push(paint); fx.paint = paint;
   fx.tail = new T3.MeshBasicMaterial({ color: new T3.Color(1.1, .06, .04) });
   fx.disc = new T3.MeshStandardMaterial({ color: 0x24262a, roughness: .5, metalness: .7, emissive: 0x000000, side: T3.DoubleSide });
   g.traverse(o => { if (!o.isMesh) return; const n = o.material.name; if (n === 'paint') o.material = paint; else if (n === 'tail') o.material = fx.tail; else if (n === 'disc') o.material = fx.disc; });
@@ -393,6 +393,7 @@ function animCar(c, dt) {
   const pw = c.gas * .16 + bo * 1.5; fx.flame.visible = pw > .02; if (pw > .02) fx.flame.scale.set(1 + bo * .7, 1 + bo * .7, pw * (.75 + Math.random() * .5));
   // tail-light streaks, sparks on walls and ceiling, spray in the open channel
   carVR.set(1, 0, 0).applyQuaternion(c.q); fx.trailAcc += dt; const shift = fx.trailAcc > 1 / 60, P = fx.trailPos; if (shift) fx.trailAcc = 0;
+  const kd = track.def.kinds && track.def.kinds[track.kind[c.i]], dust = !SD.env.rain && (kd === 'sand' || kd === 'tarmac'); // dry tracks kick up dust where wet ones throw spray
   for (let t = 0; t < 2; t++) {
     const o = t * TR * 6; carVA.set((t ? 1 : -1) * 1.0, rig.position.y, carZT).applyQuaternion(c.q).add(c.pos);
     if (c.tele) for (let i = 0; i < TR; i++) { const q = o + i * 6; P[q] = P[q + 3] = carVA.x; P[q + 1] = P[q + 4] = carVA.y; P[q + 2] = P[q + 5] = carVA.z; } else if (shift) P.copyWithin(o + 6, o, o + (TR - 1) * 6);
@@ -400,9 +401,10 @@ function animCar(c, dt) {
     if (c.on && sp > 30 && !reduced) {
       carVA.set((t ? 1 : -1) * PX, 0, carZR - .3).applyQuaternion(c.q).add(c.pos).addScaledVector(c.n, -H * .9);
       if (Math.abs(c.th) > 1.2) { if (Math.random() < .6) emit(carVA, rv(carVB, 5).addScaledVector(c.vel, .55).addScaledVector(c.n, 3 + Math.random() * 6), 3, 1.3, .25, .25 + Math.random() * .35); }
-      else if (track.A[c.i] < 2.6) emit(carVA, rv(carVB, 3).addScaledVector(c.vel, .3).addScaledVector(c.n, 5 + Math.random() * 7), .07, .11, .13, .3 + Math.random() * .25);
+      else if (SD.env.rain ? track.A[c.i] < 2.6 : dust) emit(carVA, rv(carVB, 3).addScaledVector(c.vel, .3).addScaledVector(c.n, 5 + Math.random() * 7), dust ? .16 : .07, dust ? .13 : .11, dust ? .09 : .13, .3 + Math.random() * .25);
     }
   }
+  if (track.shade) fx.paint.color.setScalar(carGain * track.shade[c.i]); // no shadows in the game: tracks with roofs publish how dark each sample is
   c.tele = false; fx.trailGeo.attributes.position.needsUpdate = true; fx.trailMat.color.copy(carRed).lerp(fx.colA, bo * .75).multiplyScalar(.05 + sp01 * .22 + fx.brk * .5 + bo * .5);
   if (c.light) { c.light.position.copy(c.pos).addScaledVector(c.n, 2.5); c.light.intensity = 2.4 + bo * 2; }
 }
