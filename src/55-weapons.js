@@ -262,4 +262,4 @@ SD.on('track', tr => { wpBuild(tr); wpReset(); });
 SD.on('raceSetup', wpReset);
 SD.wp = { K: wpK, ids: wpIds, eels: wpEels, mines: wpMines, fx: wpFxs, use: wpUse, hit: wpHit,
   give(c, id) { c.item = id || wpRoll(c); return c.item; },
-  stats() { const n = a => { let k = 0; for (const x of a) if (x.on) k++; return k; }; return { eels: n(wpEels), mines: n(wpMines), fx: n(wpFxs) + n(wpRings), pickupsOn: n(wpPk), pickups: wpPk.length, orbs: wpOrb.count, hazards: SD.hazards.length }; } };
+  stats() { const n = a => { let k = 0; for (const x of a) if (x.on) k++; return k; }; return { eels: n(wpEels), mines: n(wpMines), fx: n(wpFxs) + n(wpRings), pickupsOn: n(wpPk), pickups: wpPk.length, orbs: wpOrb.count, hazards: SD.hazards.filter(h => h.kind === 'mine').length }; } }; // weapon hazards only: debris from other modules shares the list
