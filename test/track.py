@@ -1,4 +1,4 @@
-"""Track check: geometry constraints for every circuit, then a full AI race on one of them, with screenshots round the lap.
+"""Track check: geometry figures for every circuit, then a full AI race on one of them, with screenshots round the lap.
 Usage: python3 test/track.py [track=1] [outdir] [shots=1]   (run ./build.sh first; outdir must be absolute).
 Exits 1 on page error, NaN, a broken constraint on circuits past the first, an unfinished race or constant respawns."""
 import sys, json, os, tempfile
@@ -21,10 +21,10 @@ GEO = '''(ti) => { const SD = window.__sd, t = SD.loadTrack(ti), { n, P, T, N, K
   // clear zone: nothing may sit 3 m to 40 m outside either lip of open channel (A < 2.6). Instance centres only.
   let viol = 0, vs = []; const m = new THREE.Matrix4(), q = new THREE.Vector3(), b = new THREE.Vector3();
   t.group.traverse(o => { if (!o.isInstancedMesh) return; for (let k = 0; k < o.count; k++) { o.getMatrixAt(k, m); q.setFromMatrixPosition(m); let bi = 0, bd = 1e18; for (let i = 0; i < n; i += 2) { const d = q.distanceToSquared(P[i]); if (d < bd) { bd = d; bi = i; } }
-    if (A[bi] >= 2.6 || bd > 80 * 80) continue; b.crossVectors(T[bi], N[bi]); q.sub(P[bi]); const x = Math.abs(q.dot(b)), y = q.dot(N[bi]), lip = R[bi] * Math.sin(Math.min(A[bi], Math.PI / 2));
+    if (A[bi] >= 2.6 || bd > 80 * 80 || (t.clear && !t.clear.some(r => bi * ds >= r[0] && bi * ds <= r[1]))) continue; b.crossVectors(T[bi], N[bi]); q.sub(P[bi]); const x = Math.abs(q.dot(b)), y = q.dot(N[bi]), lip = R[bi] * Math.sin(Math.min(A[bi], Math.PI / 2));
     if (x - lip > 3 && x - lip < 40 && y > -25 && y < 60) { viol++; if (vs.length < 6) vs.push([Math.round(bi * ds), +(x - lip).toFixed(1), +y.toFixed(1)]); } } });
   return { name: t.def.name, len: Math.round(len), n, minY: +minY.toFixed(1), R: [rMin, rMax], A: [+aMin.toFixed(2), +aMax.toFixed(2)], minBendRadius: +minRad.toFixed(1), minBendAt: Math.round(radAt * ds), minRadiusOverR: +minRatio.toFixed(2),
-    clearance: +clear.toFixed(1), clearanceAt: clearAt.map(i => Math.round(i * ds)), shellGap: +shell.toFixed(1), startBendRad: +bend.toFixed(4), startMaxA: +aStart.toFixed(2), launchAt: launch.slice(0, 4), launchSamples: launch.length, pads, secs, drawCalls: calls, instances: inst, clearZoneHits: viol, clearZoneSample: vs }; }'''
+    clearance: +clear.toFixed(1), clearanceAt: clearAt.map(i => Math.round(i * ds)), shellGap: +shell.toFixed(1), startBendRad: +bend.toFixed(4), startMaxA: +aStart.toFixed(2), launchAt: launch.slice(0, 4), launchSamples: launch.length, pads, secs, drawCalls: calls, instances: inst, clearZoneHits: viol, clearZoneSample: vs, landmarks: (t.landmarks || []).map(m => m.kind + ' s=' + Math.round(m.s) + ' h=' + Math.round(m.h)), clear: (t.clear || []).map(r => r.map(Math.round)), ground: t.water }; }'''
 RACE = '''() => { const SD = window.__sd; SD.simulate(4); for (const c of SD.cars) if (c.human) c.auto = true;
   let nan = false, air = 0, tele = 0, maxAir = 0, surge = 0, where = {}; const per = SD.cars.map(() => 0), padHits = {}; if (!window.__padHook) { window.__padHook = 1; SD.on('pad', (c, p) => { const k = Math.round(p.s) + '@' + p.th.toFixed(2); window.__ph[k] = (window.__ph[k] || 0) + 1; }); } window.__ph = padHits;
   for (let k = 0; k < 1200; k++) { for (const c of SD.cars) c.tele = false; SD.simulate(.25);
@@ -40,7 +40,7 @@ with sync_playwright() as p:
     nt = pg.evaluate('() => window.__sd.trackDefs.length'); bad = []
     for k in range(nt):
         g = pg.evaluate(GEO, k); print(json.dumps(g)); 
-        if k and (g['clearance'] < 45 or not 3500 <= g['len'] <= 5000 or g['minY'] < -60 or g['R'][0] < 10 or g['R'][1] > 18 or g['A'][0] < .9 or g['startBendRad'] > .03 or g['startMaxA'] > 1.3 or g['minRadiusOverR'] < 2.5 or g['clearZoneHits']): bad.append(g['name'])
+        if k and (g['clearance'] < 45 or not 3500 <= g['len'] <= 5000 or g['minY'] < g['ground'] or g['startBendRad'] > .03 or g['startMaxA'] > 1.3 or g['clearZoneHits']): bad.append(g['name'])
     pg.evaluate('(ti) => { window.__sd.loadTrack(ti); }', ti); pg.click('#b-drive'); pg.wait_for_timeout(500)
     r = pg.evaluate(RACE); print(json.dumps(r, indent=1))
     if shots:

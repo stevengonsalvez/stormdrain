@@ -10,22 +10,28 @@ function buildTrack(def) {
   const P = curve.getSpacedPoints(n).slice(0, n), T = [], N = [], K = [], R = new Float32Array(n), A = new Float32Array(n), sect = new Uint8Array(n);
   for (let i = 0; i < n; i++) T[i] = P[(i + 1) % n].clone().sub(P[(i - 1 + n) % n]).normalize();
   const perp = (v, t) => v.addScaledVector(t, -v.dot(t)).normalize();
-  if (def.upright) for (let i = 0; i < n; i++) N[i] = perp(V(0, 1, 0), T[i]); // no loops on this circuit: world up keeps every open channel level (bank is added below)
-  else {
+  // the sample nearest each control point: profile keys sit there
+  const at0 = raw.map(c => { const p = V(c[0], c[1], c[2]); let b = 0, bd = 1e9; for (let i = 0; i < n; i++) { const d = P[i].distanceToSquared(p); if (d < bd) { bd = d; b = i; } } return b; });
+  const twistTo = (a, t, c) => Math.atan2(t.dot(V().crossVectors(a, c)), a.dot(c)); // signed angle about t that turns a onto c
+  if (def.upright) { // world up keeps every open channel level (bank is added below). def.free lists control point ranges that loop:
+    for (let i = 0; i < n; i++) N[i] = perp(V(0, 1, 0), T[i]); // through those the frame is carried along instead, then eased to meet world up again at the far end
+    for (const fr of def.free || []) { const i0 = at0[fr[0]], i1 = at0[fr[1]], up1 = N[i1].clone();
+      for (let i = i0 + 1; i <= i1; i++) N[i] = perp(N[i - 1].clone(), T[i]);
+      const tw = twistTo(N[i1], T[i1], up1); for (let i = i0; i <= i1; i++) N[i].applyAxisAngle(T[i], tw * (i - i0) / (i1 - i0)); }
+  } else {
     N[0] = perp(V(0, 1, 0), T[0]);
     for (let i = 1; i < n; i++) N[i] = perp(N[i - 1].clone(), T[i]);
-    const back = perp(N[n - 1].clone(), T[0]), twist = Math.atan2(T[0].dot(V().crossVectors(back, N[0])), back.dot(N[0]));
+    const back = perp(N[n - 1].clone(), T[0]), twist = twistTo(back, T[0], N[0]);
     for (let i = 0; i < n; i++) N[i].applyAxisAngle(T[i], twist * i / n);
   }
   for (let i = 0; i < n; i++) K[i] = T[(i + 1) % n].clone().sub(T[(i - 1 + n) % n]).multiplyScalar(.5 / ds);
-  // profile keys at the sample nearest each control point
-  const at0 = raw.map(c => { const p = V(c[0], c[1], c[2]); let b = 0, bd = 1e9; for (let i = 0; i < n; i++) { const d = P[i].distanceToSquared(p); if (d < bd) { bd = d; b = i; } } return b; });
-  const names = []; let cur = 0;
+  const names = [], kinds = def.kinds || [], kind = new Uint8Array(n); let cur = 0, ck = 0;
   raw.forEach((c, k) => {
     const again = k > 0 && c[5] === raw[0][5]; // naming a late point after the first section hands the run-in to the start line back to it
     if (again) cur = 0; else if (c[5]) { names.push([c[5], c[6]]); cur = names.length - 1; }
+    if (c[8]) ck = Math.max(0, kinds.indexOf(c[8]));
     const c2 = raw[(k + 1) % raw.length], i0 = at0[k]; let i1 = at0[(k + 1) % raw.length]; if (i1 <= i0) i1 += n;
-    for (let i = i0; i < i1; i++) { let f = (i - i0) / (i1 - i0); f = f * f * (3 - 2 * f); R[i % n] = lerp(c[3], c2[3], f); A[i % n] = lerp(c[4], c2[4], f); sect[i % n] = cur; if (c[7] || c2[7]) N[i % n].applyAxisAngle(T[i % n], lerp(c[7] || 0, c2[7] || 0, f)); }
+    for (let i = i0; i < i1; i++) { let f = (i - i0) / (i1 - i0); f = f * f * (3 - 2 * f); R[i % n] = lerp(c[3], c2[3], f); A[i % n] = lerp(c[4], c2[4], f); sect[i % n] = cur; kind[i % n] = ck; if (c[7] || c2[7]) N[i % n].applyAxisAngle(T[i % n], lerp(c[7] || 0, c2[7] || 0, f)); }
     if (c[5] && !again) names[cur].i = i0 % n; // first sample of each section
   });
   const mk = () => ({ p: V(), t: V(), n: V(), b: V(), k: V(), R: 0, A: 0, i: 0 });
@@ -49,12 +55,14 @@ function buildTrack(def) {
     const s = mod(i * ds + d, len), f = at(s, o.f || (o.f = mk())); lv.copy(pos).sub(f.p).addScaledVector(f.n, -f.R);
     o.x = lv.dot(f.b); o.y = -lv.dot(f.n); o.r = Math.hypot(o.x, o.y) || 1e-6; o.th = Math.atan2(o.x, o.y); o.s = s; o.i = f.i; return o;
   }
-  return { def, len, n, ds, P, T, N, K, R, A, sect, names, at, surf, mk, toWorld, locate };
+  return { def, len, n, ds, P, T, N, K, R, A, sect, names, kind, water: def.ground === undefined ? -70 : def.ground, at, surf, mk, toWorld, locate };
 }
 
-/* track definitions: pts are [x, y, z, R, A, name?, note?, bank?]. R = cross-section radius, A = half-angle of surface (PI = closed pipe),
-   bank = roll in radians, positive leans the channel to the right (upright circuits only).
-   Optional per-def fields: upright (world-up frames instead of parallel transport: only for circuits with no loops),
+/* track definitions: pts are [x, y, z, R, A, name?, note?, bank?, surface?]. R = cross-section radius, A = half-angle of surface (PI = closed pipe),
+   bank = roll in radians, positive leans the channel to the right, surface = one of def.kinds, carried on until the next point that names one.
+   Optional per-def fields: upright (world-up frames instead of parallel transport) with free ([[k0, k1]] control point ranges that loop),
+   world ('desert' picks the daylight builder in 11-world.js, anything else is the night city), ground (y of the floor the world stands on:
+   flood water at -70 unless set), kinds (surface names),
    theme (fog, lightning, light tints, skyline, landmarks: see tkTheme), pads ([section, metres in, th, count, gap, th step]),
    spiral ([section, metres per turn]: tunnel light lines corkscrew), tower ([x, z, r, top]: concrete shaft landmark). */
 SD.trackDefs.push({ id: 'outfall9', name: 'OUTFALL 9', pts: (() => {
@@ -96,6 +104,32 @@ SD.trackDefs.push({ id: 'penstock4', name: 'PENSTOCK 4', upright: true, pts: (()
   theme: { fog: 0x110d1b, flash: 0x9079d6, sky: 0x8a7cb8, ground: 0x1c1512, moon: 0xffa869, moonI: .85, moonDir: [-.6, .5, .25], density: .0012,
     city: { n: 170, x: 40, z: 140, r0: 800, r1: 1600, sq: 1, h: 640, a0: -1.25, a1: 1.7, lit: .3, win: ['#ff6a4d', '#c9a0ff', '#ffd9a0'] },
     marks: [['dam', 40, 140, 2.25, 880, 4.05, 250], ['stacks', 760, -250, 2.2], ['mast', 650, 530], ['mast', -340, -430], ['tank', 50, -430], ['tank', 200, -480]] } });
+
+/* DRY LAKE 27: an abandoned airfield on a dry lake bed, late afternoon. Everything sits on the desert floor (y = 0) except the pipeline loop
+   and the dune. Runway east, pipeline loop, banked sweep round the control tower, back west through a hangar and two gutted cargo hulls,
+   over the dune and round a banked sand berm onto the runway again. */
+const TK_SUN = [.3, .27, -.92]; // low in the south-east: side-on to both long straights, so hull windows throw shafts across the track
+SD.trackDefs.push({ id: 'drylake27', name: 'DRY LAKE 27', upright: true, world: 'desert', ground: 0, free: [[4, 16]],
+  kinds: ['tarmac', 'pipe', 'floor', 'alu', 'sand'],
+  pts: (() => {
+    const Y = .3, Z = 342, RW = 90, RA = .32, raw = [ // runway: 58 m wide, lips only 4.6 m up
+      [-200, Y, 0, RW, RA, 'RUNWAY 27', 'Flat out · wide open', 0, 'tarmac'], [50, Y, 0, RW, RA], [250, Y, 0, RW, RA],
+      [330, Y, 0, 30, 1.25, 'THE PIPELINE', 'Closed pipe · vertical loop', 0, 'pipe'], [400, Y, 0, 11, PI], [470, Y + 1.5, 0, 11, PI]];
+    for (let k = 0; k <= 8; k++) { const a = k * PI / 4; raw.push([520 + 60 * Math.sin(a), Y + 1.2 + 60 * (1 - Math.cos(a)), 6 * k, 11, PI]); } // points 6 to 14. The spline sags either side of a loop: the base rides a little high so it clears the ground
+    raw.push([570, Y + 1.5, 48, 11, PI], [640, Y, 48, 11, PI], [700, Y, 48, 16, 2.2, 'TOWER BEND', 'Banked sweep', .1, 'tarmac']);
+    for (let k = 1; k <= 5; k++) { const a = k * PI / 6; raw.push([700 + 147 * Math.sin(a), Y, 195 - 147 * Math.cos(a), 20, 1.35, 0, 0, .32]); }
+    raw.push([700, Y, Z, 18, 1.2, 0, 0, .1], [640, Y, Z, 16, 1.2, 'HANGAR 3', 'Half-pipe under the trusses', 0, 'floor'], [540, Y, Z, 16, 1.2], [440, Y, Z, 16, 1.2, 0, 0, 0, 'alu'],
+      [380, Y, Z, 10.5, PI, 'FUSELAGE ROW', 'Gutted hulls · walls and ceiling'], [290, Y, Z, 10.5, PI], [200, Y, Z, 10.5, PI], [170, Y, Z, 10.5, 2.15], [140, Y, Z, 10.5, PI], [50, Y, Z, 10.5, PI], [-40, Y, Z, 10.5, PI],
+      [-100, Y, Z, 26, .85, 'DUNE JUMP', 'Launch crest · banked landing', 0, 'sand'], [-135, Y, Z, 38, .62], [-158, Y + 1, Z, 38, .56], [-195, Y + 5.2, Z, 38, .55], [-228, Y + 9, Z, 38, .55], [-240, Y + 10.1, Z, 38, .56, 0, 0, .02], [-252, Y + 9, Z, 38, .62, 0, 0, .04],
+      [-290, Y + 4.6, Z, 38, .9, 0, 0, .08], [-322, Y + 1, Z, 38, 1, 0, 0, .12], [-345, Y, Z, 38, 1, 0, 0, .14], [-400, Y, Z, 38, 1, 0, 0, .18], [-460, Y, Z, 38, .94, 0, 0, .25], [-520, Y, Z, 38, .88, 'BONEYARD BERM', 'Banked sand', .3]); // narrow ramp, wide catch
+    for (let k = 1; k <= 5; k++) { const a = k * PI / 6; raw.push([-520 - 171 * Math.sin(a), Y, 171 + 171 * Math.cos(a), 36, .85, 0, 0, .3]); }
+    raw.push([-520, Y, 0, 36, .85, 0, 0, .12], [-420, Y, 0, RW, RA, 'RUNWAY 27', 0, 0, 'tarmac'], [-300, Y, 0, RW, RA]);
+    for (const c of raw) if (c[7]) c[1] += c[3] * (1 - Math.cos(c[7])); // a banked channel dips on its low side: lift it so the floor stays above the lake bed
+    return raw; })(),
+  pads: [[0, 300, .22], [0, 420, -.22], [1, 150, PI], [2, 150, -.95, 3, 110], [3, 80, .95], [3, 160, -.95], [4, 60, PI, 2, 240], [4, 120, -2, 2, 240], [6, 180, -.6, 2, 150]], // none on the dune: a surge on the ramp would overshoot the landing
+  // fog is the haze distant things fade into: the sky dome's horizon band, '#d8bc8e', taken to linear light. moon is the sun here.
+  theme: { fog: 0xaf8145, flash: 0xaf8145, sky: 0x8fb0dc, ground: 0x7a5a36, moon: 0xffc98a, moonI: 1.8, moonDir: TK_SUN, density: .00046, hemiI: .66, rain: 0, storm: 0, exposure: .92, bloom: .3 } });
+
 
 /* per-track mood: FOG, FLASH, hemi and moon are shared (00-core.js) and mutated here; the frame loop reads them every view */
 function tkTheme(th) {
