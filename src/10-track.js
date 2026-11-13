@@ -1,5 +1,6 @@
 /* ================= track =================
-   Centreline spline with parallel-transport frames. Cross-section is a circular arc of radius R spanning
+   Centreline spline with a frame at every sample: parallel transport by default (needed for vertical loops), or world-up
+   with optional bank when def.upright is set. Cross-section is a circular arc of radius R spanning
    angle -A..A around the bottom (A = PI is a closed tube). Cars live in track space: s along, th around. */
 function buildTrack(def) {
   const raw = def.pts;
@@ -9,18 +10,23 @@ function buildTrack(def) {
   const P = curve.getSpacedPoints(n).slice(0, n), T = [], N = [], K = [], R = new Float32Array(n), A = new Float32Array(n), sect = new Uint8Array(n);
   for (let i = 0; i < n; i++) T[i] = P[(i + 1) % n].clone().sub(P[(i - 1 + n) % n]).normalize();
   const perp = (v, t) => v.addScaledVector(t, -v.dot(t)).normalize();
-  N[0] = perp(V(0, 1, 0), T[0]);
-  for (let i = 1; i < n; i++) N[i] = perp(N[i - 1].clone(), T[i]);
-  const back = perp(N[n - 1].clone(), T[0]), twist = Math.atan2(T[0].dot(V().crossVectors(back, N[0])), back.dot(N[0]));
-  for (let i = 0; i < n; i++) N[i].applyAxisAngle(T[i], twist * i / n);
+  if (def.upright) for (let i = 0; i < n; i++) N[i] = perp(V(0, 1, 0), T[i]); // no loops on this circuit: world up keeps every open channel level (bank is added below)
+  else {
+    N[0] = perp(V(0, 1, 0), T[0]);
+    for (let i = 1; i < n; i++) N[i] = perp(N[i - 1].clone(), T[i]);
+    const back = perp(N[n - 1].clone(), T[0]), twist = Math.atan2(T[0].dot(V().crossVectors(back, N[0])), back.dot(N[0]));
+    for (let i = 0; i < n; i++) N[i].applyAxisAngle(T[i], twist * i / n);
+  }
   for (let i = 0; i < n; i++) K[i] = T[(i + 1) % n].clone().sub(T[(i - 1 + n) % n]).multiplyScalar(.5 / ds);
   // profile keys at the sample nearest each control point
   const at0 = raw.map(c => { const p = V(c[0], c[1], c[2]); let b = 0, bd = 1e9; for (let i = 0; i < n; i++) { const d = P[i].distanceToSquared(p); if (d < bd) { bd = d; b = i; } } return b; });
   const names = []; let cur = 0;
   raw.forEach((c, k) => {
-    if (c[5]) { names.push([c[5], c[6]]); cur = names.length - 1; }
+    const again = k > 0 && c[5] === raw[0][5]; // naming a late point after the first section hands the run-in to the start line back to it
+    if (again) cur = 0; else if (c[5]) { names.push([c[5], c[6]]); cur = names.length - 1; }
     const c2 = raw[(k + 1) % raw.length], i0 = at0[k]; let i1 = at0[(k + 1) % raw.length]; if (i1 <= i0) i1 += n;
-    for (let i = i0; i < i1; i++) { let f = (i - i0) / (i1 - i0); f = f * f * (3 - 2 * f); R[i % n] = lerp(c[3], c2[3], f); A[i % n] = lerp(c[4], c2[4], f); sect[i % n] = cur; }
+    for (let i = i0; i < i1; i++) { let f = (i - i0) / (i1 - i0); f = f * f * (3 - 2 * f); R[i % n] = lerp(c[3], c2[3], f); A[i % n] = lerp(c[4], c2[4], f); sect[i % n] = cur; if (c[7] || c2[7]) N[i % n].applyAxisAngle(T[i % n], lerp(c[7] || 0, c2[7] || 0, f)); }
+    if (c[5] && !again) names[cur].i = i0 % n; // first sample of each section
   });
   const mk = () => ({ p: V(), t: V(), n: V(), b: V(), k: V(), R: 0, A: 0, i: 0 });
   function at(s, o) {
@@ -46,78 +52,11 @@ function buildTrack(def) {
   return { def, len, n, ds, P, T, N, K, R, A, sect, names, at, surf, mk, toWorld, locate };
 }
 
-
-
-function buildWorld(track) {
-  const grp = new T3.Group();
-  const { n, P, T, N, R, A, len } = track, M = 36, rows = n + 1, cols = M + 1;
-  const pos = new Float32Array(rows * cols * 3), nor = new Float32Array(rows * cols * 3), uv = new Float32Array(rows * cols * 2), idx = new Uint32Array(n * M * 6);
-  const vT = Math.round(len / 40), b = V(), p = V();
-  for (let r = 0; r < rows; r++) {
-    const i = r % n; b.crossVectors(T[i], N[i]);
-    for (let j = 0; j <= M; j++) {
-      const th = -A[i] + 2 * A[i] * j / M, c = Math.cos(th), s = Math.sin(th), o = r * cols + j;
-      track.surf(i, th, 0, p); pos.set([p.x, p.y, p.z], o * 3);
-      nor.set([c * N[i].x - s * b.x, c * N[i].y - s * b.y, c * N[i].z - s * b.z], o * 3);
-      uv.set([th / (2 * PI) * 6, r / n * vT], o * 2);
-    }
-  }
-  for (let r = 0, k = 0; r < n; r++) for (let j = 0; j < M; j++) { const a = r * cols + j, c = a + cols; idx.set([a, c, a + 1, a + 1, c, c + 1], k); k += 6; }
-  const geo = new T3.BufferGeometry();
-  geo.setAttribute('position', new T3.BufferAttribute(pos, 3)); geo.setAttribute('normal', new T3.BufferAttribute(nor, 3)); geo.setAttribute('uv', new T3.BufferAttribute(uv, 2)); geo.setIndex(new T3.BufferAttribute(idx, 1));
-  grp.add(new T3.Mesh(geo, new T3.MeshStandardMaterial({ map: concrete, emissiveMap: glow, emissive: 0xffffff, emissiveIntensity: 1.5, roughness: .4, metalness: .15, side: T3.DoubleSide })));
-
-  // lip rails on open channel: cyan on the left, sodium on the right
-  const rp = [], rc = [], q = [V(), V(), V(), V()], cols2 = [[.35, 2.6, 2.8], [3, 1.5, .3]];
-  for (let i = 0; i < n; i++) {
-    const j = (i + 1) % n; if (A[i] > 3 || A[j] > 3) continue;
-    for (let sd = 0; sd < 2; sd++) {
-      const sg = sd ? 1 : -1; track.surf(i, sg * A[i], 0, q[0]); track.surf(i, sg * A[i], .9, q[1]); track.surf(j, sg * A[j], 0, q[2]); track.surf(j, sg * A[j], .9, q[3]);
-      for (const k of [0, 2, 1, 1, 2, 3]) { rp.push(q[k].x, q[k].y, q[k].z); rc.push(...cols2[sd]); }
-    }
-  }
-  const rg = new T3.BufferGeometry(); rg.setAttribute('position', new T3.Float32BufferAttribute(rp, 3)); rg.setAttribute('color', new T3.Float32BufferAttribute(rc, 3));
-  grp.add(new T3.Mesh(rg, new T3.MeshBasicMaterial({ vertexColors: true, side: T3.DoubleSide })));
-
-  // instanced dressing
-  const o = new T3.Object3D(), m4 = new T3.Matrix4(), rings = [], posts = [], heads = [], pyl = [];
-  const put = (list, px, basis, sx, sy, sz, col) => { o.position.copy(px); o.quaternion.setFromRotationMatrix(basis); o.scale.set(sx, sy, sz); o.updateMatrix(); list.push([o.matrix.clone(), col]); };
-  for (let i = 0; i < n; i++) {
-    b.crossVectors(T[i], N[i]); m4.makeBasis(b, N[i], T[i]);
-    if (i % 16 === 0 && A[i] > 3.1) put(rings, p.copy(P[i]).addScaledVector(N[i], R[i]), m4, R[i] - .12, R[i] - .12, 1, (i / 16) % 3 ? 0 : 1);
-    if (i % 16 === 8 && A[i] < 2.2) for (const sg of [-1, 1]) {
-      track.surf(i, sg * A[i], 0, p); put(posts, p.clone().addScaledVector(N[i], 4), m4, .4, 8, .4, 0);
-      put(heads, p.clone().addScaledVector(N[i], 8).addScaledVector(b, -sg * 1.4), m4, 3.2, .3, .7, sg < 0 ? 0 : 1);
-    }
-    if (i % 20 === 0 && N[i].y > .85 && P[i].y > -62) { const h = P[i].y + 69.5; put(pyl, p.set(P[i].x, P[i].y - .5 - h / 2, P[i].z), m4.identity(), 5, h, 5, 0); }
-  }
-  const HOT = [new T3.Color(.3, 2.6, 2.8), new T3.Color(3.2, 1.5, .3)];
-  const inst = (g, mat, list, colored) => { const m = new T3.InstancedMesh(g, mat, list.length); list.forEach((e, i) => { m.setMatrixAt(i, e[0]); if (colored) m.setColorAt(i, HOT[e[1]]); }); m.frustumCulled = false; grp.add(m); };
-  const box = new T3.BoxGeometry(1, 1, 1), dark = new T3.MeshStandardMaterial({ color: 0x1b2226, roughness: .7, metalness: .3 });
-  inst(new T3.TorusGeometry(1, .016, 6, 56), new T3.MeshBasicMaterial(), rings, true);
-  inst(box, dark, posts); inst(box, new T3.MeshBasicMaterial(), heads, true); inst(box, dark, pyl);
-
-  // start gantry
-  const l0 = V(), l1 = V(); track.surf(0, -A[0], 8, l0); track.surf(0, A[0], 8, l1);
-  const bar = new T3.Mesh(box, new T3.MeshBasicMaterial({ color: new T3.Color(1.6, 2.4, 2.5) }));
-  bar.position.copy(l0).add(l1).multiplyScalar(.5); bar.scale.set(l0.distanceTo(l1), .5, .5); bar.lookAt(bar.position.clone().add(T[0])); grp.add(bar);
-
-  // drowned skyline + flood water
-  const win = canvasTex(64, 128, (g, w, h) => { g.fillStyle = '#05080a'; g.fillRect(0, 0, w, h); for (let y = 2; y < h; y += 4) for (let x = 2; x < w; x += 4) if (rnd() < .22) { g.fillStyle = rnd() < .7 ? '#ffb45a' : rnd() < .5 ? '#7fe9ee' : '#e6f2f4'; g.fillRect(x, y, 2, 2); } });
-  win.magFilter = T3.NearestFilter; win.encoding = T3.sRGBEncoding;
-  const sky = new T3.InstancedMesh(box, new T3.MeshBasicMaterial({ map: win, color: new T3.Color(1.5, 1.5, 1.5) }), 240);
-  for (let i = 0; i < 240; i++) {
-    const a = rnd() * PI * 2, d = 900 + rnd() * 900, h = 90 + rnd() * rnd() * 520, w = 40 + rnd() * 90;
-    o.position.set(80 + Math.cos(a) * d, -70 + h / 2, 350 + Math.sin(a) * d * .8); o.quaternion.identity(); o.rotation.y = rnd() * PI; o.scale.set(w, h, w); o.updateMatrix(); sky.setMatrixAt(i, o.matrix);
-  }
-  sky.frustumCulled = false; grp.add(sky);
-  const water = new T3.Mesh(new T3.PlaneGeometry(6000, 6000), new T3.MeshStandardMaterial({ color: 0x06090b, roughness: .25, metalness: .7 }));
-  water.rotation.x = -PI / 2; water.position.y = -70; grp.add(water);
-  return grp;
-}
-
-
-/* track definitions: pts are [x, y, z, R, A, name?, note?]. R = cross-section radius, A = half-angle of surface (PI = closed pipe) */
+/* track definitions: pts are [x, y, z, R, A, name?, note?, bank?]. R = cross-section radius, A = half-angle of surface (PI = closed pipe),
+   bank = roll in radians, positive leans the channel to the right (upright circuits only).
+   Optional per-def fields: upright (world-up frames instead of parallel transport: only for circuits with no loops),
+   theme (fog, lightning, light tints, skyline, landmarks: see tkTheme), pads ([section, metres in, th, count, gap, th step]),
+   spiral ([section, metres per turn]: tunnel light lines corkscrew), tower ([x, z, r, top]: concrete shaft landmark). */
 SD.trackDefs.push({ id: 'outfall9', name: 'OUTFALL 9', pts: (() => {
   const raw = [
     [0, 0, 0, 16, 1.15, 'HEADWORKS', 'Open channel'], [250, 0, 0, 16, 1.15],
@@ -127,8 +66,44 @@ SD.trackDefs.push({ id: 'outfall9', name: 'OUTFALL 9', pts: (() => {
   raw.push([130, -22, 680, 14, .95], [-150, -22, 700, 16, 1.15, 'LOW SPILLWAY', 'Open channel'], [-380, -10, 640, 16, 1.15],
     [-520, 10, 480, 12, PI, 'RISER', 'Closed pipe · climbing'], [-540, 25, 280, 11, PI],
     [-460, 32, 100, 14, 1.2, 'OUTFALL DROP', 'Open channel · crest'], [-300, 10, 10, 16, 1.15], [-150, 1, -4, 16, 1.15]);
-  return raw; })() });
+  return raw; })(),
+  pads: [[0, 190, .9], [1, 300, PI, 3, 150], [1, 375, -2.1], [3, 150, -.9], [4, 190, 2.2], [4, 290, PI], [4, 390, -2.2]],
+  theme: { fog: 0x0a1519, flash: 0x5d7f96, sky: 0x6d94a6, ground: 0x141a1e, moon: 0x8fb4ff, moonI: .95, moonDir: [-.4, 1, .3], density: .0014,
+    city: { n: 240, x: 80, z: 350, r0: 900, r1: 1800, sq: .8, h: 520, a0: 0, a1: 2 * PI, lit: .22, win: ['#ffb45a', '#7fe9ee', '#e6f2f4'] },
+    marks: [['gates', 60, -300, 0], ['stacks', 1010, 150, 1.3], ['mast', -150, 390], ['mast', 320, 930], ['tank', 40, 300], ['tank', 190, 360]] } });
+
+/* PENSTOCK 4: starts high, corkscrews down a closed pipe around the drop shaft, jumps the weir, sweeps a banked bowl, then climbs back.
+   No loops, so frames stay upright and the bowl can bank. */
+SD.trackDefs.push({ id: 'penstock4', name: 'PENSTOCK 4', upright: true, pts: (() => {
+  const O = 1.15, W = 1.2, B = 1.65, S = 2.62, raw = [ // S: slot roof, just past the 2.6 that counts as open channel, so no scenery is planted on its high lips
+    [0, 48, 0, 16, O, 'FOREBAY', 'Open channel'], [250, 48, 0, 16, O, 'VORTEX DROP', 'Closed pipe · 540 degree descent'], [330, 48, 0, 11, PI]];
+  for (let k = 1; k <= 18; k++) { const a = k * PI / 6; raw.push([330 + 95 * Math.sin(a), 48 - 4.5 * k, 95 - 95 * Math.cos(a), 11, PI]); } // 1.5 turns, 54 m apart
+  raw.push([255, -38.5, 190, 13, PI, 'THE WEIR', 'Open channel · launch crest'], [170, -41, 190, 18, W], [100, -40.5, 190, 18, W], [40, -33, 190, 18, W],
+    [-20, -24.6, 190, 18, W], [-58, -19.3, 190, 18, W], [-70, -18.2, 190, 18, W], [-82, -19.3, 190, 18, W], [-150, -28.8, 190, 18, W], [-210, -37.2, 190, 18, W],
+    [-270, -44, 190, 18, W, 'STILLING BASIN', 'Banked bowl · ride the high wall', -.12], [-320, -46.5, 190, 18, 1.4, 0, 0, -.28]);
+  for (let k = 1; k <= 5; k++) { const a = k * PI / 6; raw.push([-320 - 110 * Math.sin(a), -46.5 - 2.5 * Math.sin(a), 300 - 110 * Math.cos(a), 18, B, 0, 0, -.42]); }
+  raw.push([-320, -46.5, 410, 18, B, 0, 0, -.25]);
+  [-250, -170, -60, 60, 180, 290, 390].forEach((x, k) => { const u = (x + 320) / 710; raw.push([x, -46.5 + 76.5 * u, 410 + 15 * (1 - Math.cos(2 * PI * u)), k ? 12 : 16, k ? PI : B, k ? 0 : 'RISING MAIN', k ? 0 : 'Closed pipe · climbing']); });
+  for (let k = 1; k <= 3; k++) { const a = k * PI / 6; raw.push([390 + 120 * Math.sin(a), 30 + 10 * k / 3, 290 + 120 * Math.cos(a), k > 1 ? 14 : 12, k > 1 ? S : PI, k > 1 ? 0 : 'SURGE GALLERY', k > 1 ? 0 : 'Slot roof · long sweep']); }
+  raw.push([510, 45.3, 180, 14, S], [510, 50.6, 70, 14, S], [510, 56, -40, 14, S]);
+  for (let k = 1; k <= 3; k++) { const a = k * PI / 6; raw.push([390 + 120 * Math.cos(a), 56, -40 - 120 * Math.sin(a), k > 2 ? 10.5 : 14, k > 2 ? PI : S, k === 2 ? 'SCOUR MAIN' : 0, k === 2 ? 'Closed pipe · follow the spiral' : 0]); }
+  for (const x of [270, 150, 30, -90, -180]) raw.push([x, 48 + 8 * (x + 180) / 570, -160, 10.5, PI]);
+  for (let k = 1; k <= 8; k++) { const a = k * PI / 8; raw.push([-180 - 80 * Math.sin(a), 48, -80 - 80 * Math.cos(a), 12, PI]); }
+  raw.push([-100, 48, 0, 16, O, 'FOREBAY']);
+  return raw; })(),
+  pads: [[0, 150, -.9], [0, 200, .9], [1, 240, PI, 3, 200], [1, 340, -2.2, 3, 200], [2, 150, .98], [2, 150, -.98], [3, 110, 1.35, 3, 85], [4, 170, PI, 4, 140], [5, 200, 2.05], [5, 320, -2.05], [5, 440, 2.05], [6, 90, PI / 2 + 90 * PI / 120, 9, 60, PI / 2]],
+  spiral: [6, 240], tower: [330, 95, 34, 86],
+  theme: { fog: 0x110d1b, flash: 0x9079d6, sky: 0x8a7cb8, ground: 0x1c1512, moon: 0xffa869, moonI: .85, moonDir: [-.6, .5, .25], density: .0012,
+    city: { n: 170, x: 40, z: 140, r0: 800, r1: 1600, sq: 1, h: 640, a0: -1.25, a1: 1.7, lit: .3, win: ['#ff6a4d', '#c9a0ff', '#ffd9a0'] },
+    marks: [['dam', 40, 140, 2.25, 880, 4.05, 250], ['stacks', 760, -250, 2.2], ['mast', 650, 530], ['mast', -340, -430], ['tank', 50, -430], ['tank', 200, -480]] } });
+
+/* per-track mood: FOG, FLASH, hemi and moon are shared (00-core.js) and mutated here; the frame loop reads them every view */
+function tkTheme(th) {
+  FOG.setHex(th.fog); FLASH.setHex(th.flash); hemi.color.setHex(th.sky); hemi.groundColor.setHex(th.ground);
+  moon.color.setHex(th.moon); moon.intensity = th.moonI; moon.position.set(th.moonDir[0], th.moonDir[1], th.moonDir[2]); scene.fog.density = th.density;
+}
 SD.loadTrack = i => {
   const def = SD.trackDefs[i]; if (!def.built) { def.built = buildTrack(def); def.built.group = buildWorld(def.built); }
-  if (track) scene.remove(track.group); track = SD.track = def.built; scene.add(track.group); SD.cfg.track = i; SD.hazards.length = 0; SD.emit('track', track); return track;
+  if (track) scene.remove(track.group); track = SD.track = def.built; scene.add(track.group); tkTheme(def.theme || SD.trackDefs[0].theme);
+  SD.cfg.track = i; SD.hazards.length = 0; SD.emit('track', track); return track;
 };
