@@ -58,6 +58,7 @@ function dsPlan(tr, floor, opt) { // opt: show (place the showpiece), want (coun
       if (A[j] > 2 || R[j] < 30) { c.copy(P[j]).addScaledVector(N[j], R[j]); const lim = R[j] + m; if (c.distanceToSquared(p) < lim * lim) return false; } // pipe or tight channel: keep clear of the whole tube
       else for (let k = -2; k <= 2; k++) if (tr.surf(j, A[j] * k / 2, 0, c).distanceToSquared(p) < m * m) return false; // wide shallow channel (a runway): nothing like a tube, measure to the surface itself
     }
+    for (const sp of tr.spurs || []) for (let j = 0; j <= sp.n; j += 2) if (c.copy(sp.P[j]).addScaledVector(sp.N[j], Math.min(sp.R[j], 8)).distanceToSquared(p) < (m + 6) * (m + 6)) return false; // alternate routes: keep clear of those too
     return true;
   };
   const sideClear = (i, sd) => {
@@ -544,7 +545,7 @@ function dsTriggers(D, dt) {
   for (const S of D.structs) { // a fast car scraping along the lip (within 2 m) takes out the marked brace
     if (S.st || !S.weak) continue;
     for (const c of SD.cars) {
-      if (!c.on || Math.abs(c.vs) < 38 || c.th * S.weak.sg < S.A - 2 / track.R[S.i]) continue; const g = mod(S.s - c.s + len / 2, len) - len / 2; if (Math.abs(g) > 3.2) continue;
+      if (!c.on || c.br || Math.abs(c.vs) < 38 || c.th * S.weak.sg < S.A - 2 / track.R[S.i]) continue; const g = mod(S.s - c.s + len / 2, len) - len / 2; if (Math.abs(g) > 3.2) continue;
       c.vs *= .8; c.drag = Math.max(c.drag, .3); c.scrape = Math.max(c.scrape, 30); dsCollapse(S, null); break;
     }
   }
