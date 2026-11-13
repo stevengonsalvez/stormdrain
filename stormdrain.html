@@ -79,6 +79,18 @@ body { background: var(--ink); color: var(--mist); overflow: hidden; font-family
 .h-chip svg { display: block; width: 1.35em; height: 1.35em; flex: none; }
 .h-chip .g { display: block; }
 .h-chip.item { color: var(--ic, var(--sodium)); } .h-chip.shield { color: var(--cyan); }
+.h-chip.item { font-size: 1.3em; } .h-chip .nm { display: flex; flex-direction: column; gap: .3em; } .h-chip small { font: 400 .58em/1 var(--f-mono); letter-spacing: .06em; color: var(--mist); } .h-chip small:empty { display: none; }
+.h-chip.slowc { color: #8f9bff; } .h-chip.slowc kbd { border: 0; padding: 0; margin-left: 0; color: inherit; font-size: 1em; min-width: 3ch; }
+/* seeker lock: reticle on the car a held seeker would chase */
+.h-lock { position: absolute; display: none; width: 4.6em; height: 4.6em; margin: -2.3em 0 0 -2.3em; border: 2px solid #ff4d3d; border-radius: 50%; box-shadow: 0 0 .5em rgba(255, 77, 61, .6), inset 0 0 .5em rgba(255, 77, 61, .35); pointer-events: none;
+  background: linear-gradient(#ff4d3d, #ff4d3d) 50% 0 / 2px .7em no-repeat, linear-gradient(#ff4d3d, #ff4d3d) 50% 100% / 2px .7em no-repeat, linear-gradient(#ff4d3d, #ff4d3d) 0 50% / .7em 2px no-repeat, linear-gradient(#ff4d3d, #ff4d3d) 100% 50% / .7em 2px no-repeat; }
+.h-lock.on { display: block; animation: ui-lock .25s ease-out; }
+.h-lock b { position: absolute; left: 50%; top: 100%; transform: translateX(-50%); margin-top: .4em; white-space: nowrap; padding: .2em .45em .12em; font: 700 .8em/1 var(--f-label); letter-spacing: .16em; text-transform: uppercase; color: var(--ink); background: #ff4d3d; text-shadow: none; }
+@keyframes ui-lock { from { transform: scale(2.2); opacity: 0; } }
+/* slow-mo: a cold wash over the view of whoever fired it, a heavier one over anyone caught in it */
+.hud.slowmo::after, .hud.slowed::after { opacity: 1; pointer-events: none; background: radial-gradient(ellipse at center, transparent 45%, rgba(100, 120, 255, .28)); }
+.hud.slowed::after { background: radial-gradient(ellipse at center, rgba(70, 80, 200, .16) 20%, rgba(70, 80, 200, .5)); }
+@media (prefers-reduced-motion: reduce) { .h-lock.on { animation: none; } }
 .h-chip kbd { font: 400 .86em/1 var(--f-mono); letter-spacing: 0; color: var(--mist); border: 1px solid var(--mist-dim); padding: .22em .42em .14em; margin-left: .2em; }
 .h-chip kbd[hidden], .h-chip kbd:empty { display: none; }
 .h-chip.shield kbd { border: 0; padding: 0; margin-left: 0; color: inherit; font-size: 1em; min-width: 1ch; }
@@ -267,7 +279,7 @@ body { background: var(--ink); color: var(--mist); overflow: hidden; font-family
     <div class="m-title">
       <div class="m-grid">
         <div class="m-head">
-          <div class="m-eyebrow"><b>BUILD 0.8</b><span id="m-info">Outfall 9</span></div>
+          <div class="m-eyebrow"><b>BUILD 0.9</b><span id="m-info">Outfall 9</span></div>
           <div class="m-hazard"></div>
           <h1 class="m-word">STORMDRAIN</h1>
           <p class="m-premise">The flood tunnels under the drowned city run dry for six hours a night. Hold your speed and the ceiling is road.</p>
@@ -1561,14 +1573,15 @@ function animCar(c, dt) {
 /* ================= physics =================
    Cars live in track space: s along the centreline, th around the cross-section, psi heading relative to the track.
    On the surface they are kinematic; when support goes negative they detach and fly as free bodies until they touch down. */
-const G = V(0, -30, 0), H = .78, STEP = 1 / 120, ASSIST = .5, GRIP_K = .019, GRIP_MAX = 45;
+const G = V(0, -30, 0), H = .78, STEP = 1 / 120, SLOW = .5, ASSIST = .5, GRIP_K = .019, GRIP_MAX = 45;
 const fr = { p: V(), t: V(), n: V(), b: V(), k: V(), R: 0, A: 0, i: 0 }, loc = {};
 const nrm = V(), lat = V(), fw = V(), up = V(), rt = V(), tA = V(), tB = V(), tC = V(), m4 = new T3.Matrix4(), q1 = new T3.Quaternion();
 function newCar(id) {
   return { id, name: 'CAR ' + (id + 1), human: false, player: -1, auto: false, active: false, input: { steer: 0, gas: 0, brake: 0, boost: false, fire: false },
     s: 0, th: 0, psi: 0, vs: 0, vl: 0, vF: 0, on: true, flip: false, air: 0, i: 0, pos: V(), vel: V(), n: V(0, 1, 0), t: V(1, 0, 0), lat: V(0, 0, 1), q: new T3.Quaternion(), w: V(),
     steer: 0, gas: 0, boost: 1, boosting: false, support: 30, power: 1, surge: 0, drag: 0, lane: 0,
-    total: 0, lap: 0, lapT: 0, last: 0, best: 0, place: 1, finished: false, finishT: 0, item: null, impact: 0, scrape: 0, tele: true };
+    total: 0, lap: 0, lapT: 0, last: 0, best: 0, place: 1, finished: false, finishT: 0, item: null, impact: 0, scrape: 0, tele: true,
+    slow: 0, pp: V(), sp: V(), rp: V(), pq: new T3.Quaternion(), sq: new T3.Quaternion(), bl: false }; // slow = seconds of slowed time left. The rest is render blending, see SD.blend
 }
 function pose(c, snap) { // world position, orientation and velocity from track-space state
   const f = track.at(c.s, fr), ct = Math.cos(c.th), st = Math.sin(c.th);
@@ -1648,7 +1661,17 @@ function collide() { // cars are 3.8 m spheres to each other
   }
 }
 // one fixed step of the whole simulation. Order: inputs (drive), cars, car contact, race rules, then everything else (step)
-SD.stepAll = dt => { SD.emit('drive', dt); for (const c of SD.cars) stepCar(c, dt); collide(); raceStep(dt); SD.emit('step', dt); };
+// Render blending: the frame loop calls SD.blend(a) after stepping, which leaves every car drawn between its last two fixed steps (a = the fraction
+// of a step still owed). Without it a display that is not a clean divisor of 120 Hz shows 0, 1 or 2 steps per frame and the whole world judders.
+// simPose puts the true pose back before anything simulates; a car that something else moved in the meantime is left where it was put.
+function simPose(c) { if (c.bl) { c.bl = false; if (c.pos.equals(c.rp)) { c.pos.copy(c.sp); c.q.copy(c.sq); } } }
+SD.blend = a => { for (const c of SD.cars) { simPose(c); c.sp.copy(c.pos); c.sq.copy(c.q); if (c.pp.distanceToSquared(c.sp) < 9) { c.pos.lerpVectors(c.pp, c.sp, a); c.q.copy(c.pq).slerp(c.sq, a); } c.rp.copy(c.pos); c.bl = true; } }; // 3 m in one step is a teleport: no blend
+SD.stepAll = dt => {
+  for (const c of SD.cars) { simPose(c); c.pp.copy(c.pos); c.pq.copy(c.q); }
+  SD.emit('drive', dt);
+  for (const c of SD.cars) { const k = c.slow > 0 ? SLOW : 1; stepCar(c, dt * k); c.lapT += dt * (1 - k); } // a slowed car lives in slow motion, its lap clock does not
+  collide(); raceStep(dt); SD.emit('step', dt);
+};
 SD.simulate = secs => { for (let i = 0; i < secs * 120; i++) SD.stepAll(STEP); }; // test hook
 /* ================= race: car pool, grid, countdown, laps, places ================= */
 const SCHEMES = [ // a = running-side glow (right way up), b = glow when inverted, css = HUD colour
@@ -1697,7 +1720,7 @@ function raceStep(dt) {
       and keeps the cheapest as an offset from the driver's own line. Also sets rubber-band power and decides when to fire.
    3. SD.aiDrive (120 Hz): pursuit steering toward the lane with feed-forward for track bend and gravity, lip guard, boost bursts,
       recovery, and roll control while airborne. No allocation in layers 2 and 3.
-   Per-car state lives in car.ai. Weapons: branches on SD.items[id].kind ('homing' | 'surge' | 'shield' | 'mine' | 'shock'), reads car.warn and
+   Per-car state lives in car.ai. Weapons: branches on SD.items[id].kind ('homing' | 'surge' | 'shield' | 'mine' | 'shock' | 'slow'), reads car.warn and
    car.shield, listens for 'hit'. Unknown kinds fall back to a guess from the name, then to a generic rule. */
 const AI_PLAN = 6, AI_LIP = 2.6, AI_BAND = 220, AI_SUP = 16;
 // Indexed by car id, so a name always has the same colours. With one human, ids 1..7 fill the grid front to back: the quick ones start mid-pack.
@@ -1833,6 +1856,7 @@ function aiKindOf(s) {
   if (/speed|surge|turbo|nitro|rush|jet/.test(s)) return 2;
   if (/defend|shield|armou?r|guard|ward|bubble|cloak/.test(s)) return 3;
   if (/behind|mine|trap|slick|oil|drop|spill|sludge|caltrop/.test(s)) return 4;
+  if (/slow|time|stasis|freeze/.test(s)) return 6;
   return 0;
 }
 // 1 homing shot at a car ahead, 2 speed, 3 shield, 4 drop behind, 5 area blast, 0 unknown. Runs once per pickup.
@@ -1954,19 +1978,20 @@ function aiPlan(c, a, i) {
     const dtp = AI_PLAN * STEP, kd = a.kind, warn = c.warn > 0, over = a.hold > p.hoard, A = a.cA, B = a.cB; a.hold += dtp;
     const gA = A && !A.finished ? a.gA : 1e9, gB = B && !B.finished ? -a.gB : 1e9, latB = B ? Math.abs(aiDel(B.th, th, free)) * R : 99;
     const spA = !!A && aiSpare(A, race.time, mercy), spB = !!B && aiSpare(B, race.time, mercy);
-    let go = false;
+    let go = false; const spH = kd === 6 && SD.cars.some(o => o.human && o !== c && aiSpare(o, race.time, mercy)); // slow-mo catches everyone: it waits while any human is being spared
     if (kd === 1) go = gA > 6 && gA < 300 && !spA && (gA < 120 || over || A.place <= 3);
     else if (kd === 2) go = c.vs < 70 || tk.calm[i] > 0 && !c.boosting && (c.boost < .5 || gA < 40 || over);
     else if (kd === 3) go = warn || over && (gB < 40 || gA < 40) || a.hold > p.hoard + 6;
     else if (kd === 4) go = !spB && (B && B.human ? mercy < 20 : a.gH > mercy * 10) && (gB > 5 && gB < 40 && latB < 6 || over && gB < 150); // easy: nobody mines a human. All levels: no mine left in a human's path meant for someone else
     else if (kd === 5) go = a.dN < 26 * 26 && a.dH > 34 * 34 || warn && c.warn < .35;
+    else if (kd === 6) go = !spH && c.place > 1 && (gA < 150 || over);
     else go = warn || gA < 90 || gB < 30 || a.hold > 5;
     if (kd === 5 && warn && c.warn < .35) a.wait = 0; // no time to dither
     // never sit on an item for ever (it blocks the next pickup), but do not dump it on someone who is being spared
-    if (!go && a.hold > p.hoard + (kd === 5 ? 25 : 12)) go = kd === 1 ? !spA || a.hold > 40 : kd === 4 ? !spB && a.gH > mercy * 10 || a.hold > 40 : kd === 5 ? a.dH > 34 * 34 : true;
+    if (!go && a.hold > p.hoard + (kd === 5 ? 25 : 12)) go = kd === 1 ? !spA || a.hold > 40 : kd === 4 ? !spB && a.gH > mercy * 10 || a.hold > 40 : kd === 5 ? a.dH > 34 * 34 : kd === 6 ? !spH || a.hold > 40 : true;
     if ((a.wait -= dtp) <= 0 && go) {
       a.fire = true; a.wait = .6;
-      if (kd === 1 && A && A.human && A.ai) A.ai.aimT = race.time; else if (kd === 4 && B && B.human && B.ai && gB < 60) B.ai.aimT = race.time;
+      if (kd === 1 && A && A.human && A.ai) A.ai.aimT = race.time; else if (kd === 4 && B && B.human && B.ai && gB < 60) B.ai.aimT = race.time; else if (kd === 6) for (const o of SD.cars) if (o.human && o.ai) o.ai.aimT = race.time;
     }
   }
 }
@@ -2040,14 +2065,15 @@ SD.on('drive', dt => {
   aiRefOn = best > -1e8 || !!(race && race.demo && cnt); aiRef[0] = best > -1e8 ? best : cnt ? sum / cnt : 0;
   for (let k = 0; k < cs.length; k++) { const c = cs[k]; if (!c.human || c.auto) SD.aiDrive(c, dt); }
 });
-/* ================= weapons: pickups, five items, eels, fatbergs =================
+/* ================= weapons: pickups, six powers, seekers, mines =================
    Everything is simulated in track space (s along, th around) on the 'step' event and drawn on 'frame' from three pooled
    InstancedMeshes: pickup lamps, pickup docks, and one fresnel "orb" mesh that draws eel segments, fatbergs, shield bubbles,
    flashes and shock domes. No lights, no per-frame allocation.
-   Publishes: SD.pickups, SD.items, SD.wp. Car fields: item (held id), shield (seconds left), warn (seconds until an eel lands).
+   Publishes: SD.pickups, SD.items, SD.wp. Car fields: item (held id), shield (seconds left), warn (seconds until a seeker lands),
+   lock (the car a held seeker is locked on, or null), slow (seconds of slowed time left), slowing (seconds its own slow-mo has left to run).
    Emits: 'pickup' (car, id), 'fire' (car, id), 'hit' (victim, ownerCar, kind), 'absorb' (shielded car, ownerCar, kind), 'explosion' (pos, radius, ownerCar). */
 const wpK = { respawn: 6, take: 3.1, eelV: 150, eelLife: 6, eelRange: 320, eelHit: 3.4, eelTurn: 34, mineLife: 30, mineHit: 3.3, mineBlast: 7, shock: 30,
-  shield: 8, surge: 2.6, pop: 9, brake: .85, drag: 2.8, spin: 8, imm: 2, airMax: 1.6, keepV: 55, softDrag: 2, kick: 1, kickV: 50, ringT: .5 };
+  shield: 8, slow: 3.5, surge: 2.6, pop: 9, brake: .85, drag: 2.8, spin: 8, imm: 2, airMax: 1.6, keepV: 55, softDrag: 2, kick: 1, kickV: 50, ringT: .5 };
 const wpA = V(), wpB = V(), wpC = V(), wpI = V(), wpFr = { p: V(), t: V(), n: V(), b: V(), k: V(), R: 0, A: 0, i: 0 };
 const wpGap = (a, b) => mod(b - a + track.len / 2, track.len) - track.len / 2; // signed metres along the track from a to b
 const wpSfx = (name, gain, pos) => { if (SD.state === 'drive' || SD.state === 'results') SD.sfx(name, gain, pos); };
@@ -2177,32 +2203,32 @@ function wpBoom(pos, n, visR, hitR, owner, immune, kind) {
   SD.emit('explosion', pos, visR, owner);
 }
 
-/* ---------- the five items ---------- */
-const wpIds = ['eel', 'sluice', 'valve', 'fatberg', 'hammer'];
+/* ---------- the six powers. Ids keep their working names, players only ever see `name` and `tip` ---------- */
+const wpIds = ['eel', 'sluice', 'valve', 'fatberg', 'hammer', 'stasis'];
 function wpAhead(s, owner, range) { // nearest unfinished car ahead of s on the track
   const cars = SD.cars; let best = null, bg = range;
   for (let i = 0; i < cars.length; i++) { const c = cars[i]; if (c === owner || c.finished) continue; const g = wpGap(s, c.s); if (g > 0 && g < bg) { bg = g; best = c; } }
   return best;
 }
-SD.items.eel = { name: 'GUTTER EEL', kind: 'homing', tip: 'Hunts the car ahead along the pipe wall', lead: .4, tail: 4, use(c) {
+SD.items.eel = { name: 'SEEKER', kind: 'homing', tip: 'Locks on the car ahead', lead: .4, tail: 4, use(c) {
   let e = wpEels[0]; for (let i = 0; i < wpEels.length; i++) { const x = wpEels[i]; if (!x.on) { e = x; break; } if (x.life < e.life) e = x; }
-  e.on = true; e.owner = c; e.target = null; e.s = mod(c.s + 4, track.len); e.th = c.th; e.v = Math.max(c.vs + 30, 110); e.life = wpK.eelLife; e.age = 0; e.seek = 0; e.ph = Math.random() * 6;
+  e.on = true; e.owner = c; e.target = c.lock || null; e.s = mod(c.s + 4, track.len); e.th = c.th; e.v = Math.max(c.vs + 30, 110); e.life = wpK.eelLife; e.age = 0; e.seek = 0; e.ph = Math.random() * 6;
   track.toWorld(e.s, e.th, .9, e.pos); wpSfx('missile', .7, c.pos);
 } };
-SD.items.sluice = { name: 'OPEN SLUICE', kind: 'surge', tip: 'A wall of water at your back', lead: 1, tail: 4, use(c) {
+SD.items.sluice = { name: 'SURGE', kind: 'surge', tip: 'Instant burst of speed', lead: 1, tail: 4, use(c) {
   c.surge = Math.max(c.surge, wpK.surge); burst(c, 40, 18, .5, 2.4, 2.8); wpFx(c.pos, c, .28, 1, 3.6, 1.6, 3.4, 4, 0); wpSfx('surge', .8, c.pos);
 } };
-SD.items.valve = { name: 'CHECK VALVE', kind: 'shield', tip: 'Stops one hit, then it is spent', lead: 3.5, tail: 1.2, use(c) {
+SD.items.valve = { name: 'SHIELD', kind: 'shield', tip: 'Blocks the next hit', lead: 3.5, tail: 1.2, use(c) {
   c.shield = wpK.shield; wpFx(c.pos, c, .25, 5.5, 2.8, 1.2, 4.2, 4.8, 2); wpSfx('shield', .7, c.pos);
 } };
-SD.items.fatberg = { name: 'FATBERG', kind: 'mine', tip: 'Left behind you. Nobody wants to touch it', lead: 4, tail: .6, use(c) {
+SD.items.fatberg = { name: 'MINE', kind: 'mine', tip: 'Drops behind you', lead: 4, tail: .6, use(c) {
   let m = wpMines[0]; for (let i = 0; i < wpMines.length; i++) { const x = wpMines[i]; if (!x.on) { m = x; break; } if (x.age > m.age) m = x; }
   if (m.on) wpMineOff(m);
   const s = mod(c.s - 5, track.len), f = track.at(s, wpFr), ct = Math.cos(c.th), st = Math.sin(c.th);
   m.on = true; m.owner = c; m.s = s; m.th = f.A >= PI - .02 ? c.th : clamp(c.th, .06 - f.A, f.A - .06); m.age = 0; m.fuse = 0; m.ph = Math.random() * 6;
   m.n.copy(f.n).multiplyScalar(ct).addScaledVector(f.b, -st); track.toWorld(s, m.th, .75, m.pos); SD.hazards.push(m); wpSfx('mine', .6, c.pos);
 } };
-SD.items.hammer = { name: 'WATER HAMMER', kind: 'shock', tip: 'Pressure wave. Flattens everything near you', lead: 1.2, tail: 3, use(c) {
+SD.items.hammer = { name: 'SHOCKWAVE', kind: 'shock', tip: 'Blasts every car near you', lead: 1.2, tail: 3, use(c) {
   const R = wpK.shock, R2 = R * R, cars = SD.cars, pos = wpC.copy(c.pos);
   wpFx(pos, null, .5, 3, R + 1, 1.6, 3.2, 4, 1); wpFx(pos, c, .22, 1.5, 5, 1.5, 3, 3.6, 0);
   let w = wpRings[0]; for (let i = 0; i < wpRings.length; i++) { const x = wpRings[i]; if (!x.on) { w = x; break; } if (x.t > w.t) w = x; }
@@ -2213,12 +2239,18 @@ SD.items.hammer = { name: 'WATER HAMMER', kind: 'shock', tip: 'Pressure wave. Fl
   for (let i = 0; i < wpEels.length; i++) { const e = wpEels[i]; if (e.on && e.owner !== c && e.pos.distanceToSquared(pos) < R2) wpEelOff(e, true); } // and it kills incoming eels
   SD.emit('explosion', pos, R, c);
 } };
+SD.items.stasis = { name: 'SLOW-MO', kind: 'slow', tip: 'Every rival crawls', lead: .5, tail: 2.5, use(c) { // everyone else runs at half time. A shield soaks it up
+  const cars = SD.cars; c.slowing = wpK.slow; wpFx(c.pos, null, .7, 4, 70, .5, 1, 4.2, 1); wpFx(c.pos, c, .3, 1.5, 6, .6, 1.2, 4, 0); wpSfx('shock', .6, c.pos);
+  for (let i = 0; i < cars.length; i++) { const o = cars[i]; if (o === c || o.finished) continue;
+    if (o.shield > 0) { o.shield = 0; wpSfx('shieldHit', .8, o.pos); wpFx(o.pos, o, .32, 2.8, 6, 1.4, 5, 5.8, 2); SD.emit('absorb', o, c, 'slow'); } else o.slow = wpK.slow; }
+} };
 // optional HUD extras: glyph = inner SVG for a 24x24 viewBox drawn in currentColor, css = chip colour
 const wpSt = 'fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"';
 Object.assign(SD.items.eel, { css: '#ff4d3d', glyph: `<path d="M3 16c3-7 5 4 8-2s4 3 7-4" ${wpSt}/><circle cx="19.5" cy="8.5" r="2.2" fill="currentColor"/>` });
 Object.assign(SD.items.sluice, { css: '#35e0e6', glyph: `<path d="M4 4v16M20 4v16M4 7h16M8 11l4 4 4-4M8 16l4 4 4-4" ${wpSt}/>` });
 Object.assign(SD.items.valve, { css: '#35e0e6', glyph: `<circle cx="12" cy="12" r="9" ${wpSt}/><path d="M8 7.5v9l7-4.5z" fill="currentColor"/><path d="M16.5 7.5v9" ${wpSt}/>` });
 Object.assign(SD.items.fatberg, { css: '#ff9a2e', glyph: '<path d="M5 16c-3-2-1-7 3-6 0-4 6-5 8-1 4-1 6 4 3 6 1 4-4 5-6 3-3 2-8 1-8-2z" fill="currentColor"/>' });
+Object.assign(SD.items.stasis, { css: '#8f9bff', glyph: `<circle cx="12" cy="12" r="9" ${wpSt}/><path d="M12 7v5l3.5 2" ${wpSt}/>` });
 Object.assign(SD.items.hammer, { css: '#e6f2f4', glyph: `<circle cx="12" cy="12" r="2.6" fill="currentColor"/><circle cx="12" cy="12" r="6.2" ${wpSt}/><circle cx="12" cy="12" r="10" ${wpSt} opacity=".5"/>` });
 function wpUse(c) { const id = c.item, it = id && SD.items[id]; if (!it || !it.use) return false; c.item = null; it.use(c); SD.emit('fire', c, id); return true; }
 
@@ -2255,6 +2287,8 @@ SD.on('step', dt => {
     if (c.shield > 0 && (c.shield -= dt) <= 0) c.shield = 0;
     if (c.wpImm > 0 && (c.wpImm -= dt) <= 0 && c.wpKick) { c.wpKick = false; if (c.vF < wpK.kickV) c.surge = Math.max(c.surge, wpK.kick); } // still crawling when the hit wears off: a short shove caps the loss
     if (c.wpAir > 0) { if (c.on) c.wpAir = 0; else if ((c.wpAir -= dt) <= 0) SD.respawn(c); } // a blasted car never hangs in the air longer than airMax
+    if (c.slow > 0) c.slow -= dt; if (c.slowing > 0) c.slowing -= dt;
+    const it = c.item && SD.items[c.item]; c.lock = it && it.kind === 'homing' ? wpAhead(c.s, c, wpK.eelRange) : null; // what a seeker fired now would chase
     c.warn = 0;
   }
   for (let i = 0; i < wpPk.length; i++) {
@@ -2273,7 +2307,7 @@ SD.on('step', dt => {
 /* ---------- drawing (once per rendered frame) ---------- */
 SD.on('frame', dt => {
   if (!track) return; const t = SD.time, cars = SD.cars; wpOn = 0; wpDrawPickups(dt);
-  for (let i = 0; i < cars.length; i++) { const c = cars[i]; if (c.shield > 0) { const k = c.shield < 1.5 ? .45 + .55 * Math.abs(Math.sin(t * 16)) : .85 + .15 * Math.sin(t * 5 + i); wpPut(c.pos, 2.8, .6 * k, 3.2 * k, 3.8 * k, 2); } }
+  for (let i = 0; i < cars.length; i++) { const c = cars[i]; if (c.shield > 0) { const k = c.shield < 1.5 ? .45 + .55 * Math.abs(Math.sin(t * 16)) : .85 + .15 * Math.sin(t * 5 + i); wpPut(c.pos, 2.8, .6 * k, 3.2 * k, 3.8 * k, 2); } if (c.slow > 0) { const k = Math.min(1, c.slow * 2); wpPut(c.pos, 2.5, .25 * k, .3 * k, 1.5 * k, 1); } }
   for (let i = 0; i < wpEels.length; i++) {
     const e = wpEels[i]; if (!e.on) continue; const R = track.R[Math.floor(e.s / track.ds) % track.n];
     for (let k = 0; k < 5; k++) { // head and four body segments slithering behind it
@@ -2298,7 +2332,7 @@ SD.on('frame', dt => {
 function wpReset() { // per race: everything back in the pools, every pickup lit
   for (const e of wpEels) wpEelOff(e, false); for (const m of wpMines) if (m.on) wpMineOff(m); for (const f of wpFxs) { f.on = false; f.car = null; } for (const w of wpRings) { w.on = false; w.mesh.visible = false; }
   for (const p of wpPk) { p.on = true; p.t = 0; p.pop = 1; }
-  for (const c of SD.pool) { c.shield = 0; c.warn = 0; c.wpFire = false; c.wpImm = 0; c.wpAir = 0; c.wpKick = false; c.item = null; }
+  for (const c of SD.pool) { c.shield = 0; c.warn = 0; c.wpFire = false; c.wpImm = 0; c.wpAir = 0; c.wpKick = false; c.item = null; c.lock = null; c.slow = 0; c.slowing = 0; }
 }
 SD.on('track', tr => { wpBuild(tr); wpReset(); });
 SD.on('raceSetup', wpReset);
@@ -3418,7 +3452,7 @@ function uiGlyph(id) {
 }
 
 /* ---------- HUD ---------- */
-const uiHuds = []; let uiW = 0, uiH = 0, uiGen = 0, uiMap = null;
+const uiP = V(), uiHuds = []; let uiW = 0, uiH = 0, uiGen = 0, uiMap = null;
 function uiMeasure() { uiW = app.clientWidth || innerWidth; uiH = app.clientHeight || innerHeight; uiGen++; }
 uiMeasure(); addEventListener('resize', uiMeasure);
 function makeHud() {
@@ -3430,7 +3464,8 @@ function makeHud() {
     <div class="h-tag" data-f="tag"></div><div class="h-alert" data-f="alert"></div>
     <div class="h-big" data-f="big"><b data-f="bigm"></b><span data-f="bigs"></span></div>
     <div class="h-sect" data-f="sect"><b data-f="sn"></b><span data-f="sk"></span></div>
-    <div class="h-kit"><div class="h-chip shield" data-f="shield">${uiSvg(UI_GLYPH.shield)}<span>Shield</span><kbd data-f="shieldt"></kbd></div><div class="h-chip item" data-f="item"><span class="g" data-f="itemg"></span><span data-f="itemn"></span><kbd data-f="itemk"></kbd></div></div>
+    <div class="h-kit"><div class="h-chip shield" data-f="shield">${uiSvg(UI_GLYPH.shield)}<span>Shield</span><kbd data-f="shieldt"></kbd></div><div class="h-chip slowc" data-f="slowc"><span>Slow-mo</span><kbd data-f="slowt"></kbd></div><div class="h-chip item" data-f="item"><span class="g" data-f="itemg"></span><span class="nm"><span data-f="itemn"></span><small data-f="itemt"></small></span><kbd data-f="itemk"></kbd></div></div>
+    <div class="h-lock" data-f="lock"><b data-f="lockn"></b></div>
     <div class="h-speed" data-f="spd"><b data-f="kmh">0</b><span class="k">km/h</span><div class="h-boost"><i data-f="boost"></i></div></div>
     <canvas class="h-map" data-f="map" aria-hidden="true"></canvas>
     <ol class="h-board" data-f="board">${'<li hidden><span></span><i></i><b></b><em></em></li>'.repeat(8)}</ol>`;
@@ -3505,7 +3540,7 @@ function updateHud(v, dt) {
   const N = SD.cars.length, cnt = R.phase === 'count';
   txt(el.pos, '' + c.place); txt(el.of, '/' + N); txt(el.lap, clamp(c.lap, 1, R.laps) + '/' + R.laps); txt(el.pn, c.name);
   txt(el.time, c.finished ? fmt(c.finishT) : uiFmt1(R.time)); uiCls(el.time, 'done', c.finished);
-  if ((h.spT -= dt) <= 0) { h.spT = .066; txt(el.kmh, '' + Math.round(c.vel.length() * 3.6)); }
+  if ((h.spT -= dt) <= 0) { h.spT = .066; txt(el.kmh, '' + Math.round(c.vel.length() * 3.6 * (c.slow > 0 ? SLOW : 1))); }
   const bo = Math.round(c.boost * 100); if (bo !== h.boost) { h.boost = bo; el.boost.style.transform = 'scaleX(' + bo / 100 + ')'; }
   uiCls(el.spd, 'boost', !!c.boosting); uiCls(el.spd, 'dry', bo < 12);
 
@@ -3513,12 +3548,15 @@ function updateHud(v, dt) {
   if (tag !== h.tag) { h.tag = tag; if (tag) el.tag.textContent = tag; el.tag.className = 'h-tag' + (tag ? ' on' : '') + (tag === 'Grip failing' ? ' warn' : ''); }
 
   if (c.vs < -5 && !cnt && !c.finished) h.wrong += dt; else h.wrong = 0;
-  const warn = c.warn > 0, al = warn ? (c.warn < 10 ? 'Incoming ' + c.warn.toFixed(1) : 'Incoming') : h.wrong > 1 ? 'Wrong way' : ''; // warn = seconds to impact
+  const warn = c.warn > 0, slowed = c.slow > 0, al = warn ? (c.warn < 10 ? 'Incoming ' + c.warn.toFixed(1) : 'Incoming') : slowed ? 'Slowed ' + c.slow.toFixed(1) : h.wrong > 1 ? 'Wrong way' : ''; // warn = seconds to impact
   if (al !== h.alert) { h.alert = al; if (al) el.alert.textContent = al; el.alert.className = 'h-alert' + (al ? ' on' : ''); }
+  uiCls(h.root, 'slowed', slowed); const sm = c.slowing > 0; uiCls(h.root, 'slowmo', sm); uiCls(el.slowc, 'on', sm); if (sm) txt(el.slowt, c.slowing.toFixed(1));
   uiCls(h.root, 'warn', warn); const sh = c.shield > 0; uiCls(h.root, 'shielded', sh); uiCls(el.shield, 'on', sh); if (sh) txt(el.shieldt, c.shield < 100 ? '' + Math.ceil(c.shield) : ''); // shield = seconds left
 
   const it = c.item === undefined || c.item === false || c.item === '' ? null : c.item;
-  if (it !== h.item) { h.item = it; h.fireKey = null; if (it !== null) { const d = SD.items[it]; txt(el.itemn, '' + (d && d.name || it)); el.itemg.innerHTML = uiGlyph(it); el.item.style.setProperty('--ic', d && d.css || ''); } el.item.classList.toggle('on', it !== null); if (v.i === 0) $('#t-fire').classList.toggle('armed', it !== null); }
+  if (it !== h.item) { h.item = it; h.fireKey = null; if (it !== null) { const d = SD.items[it]; txt(el.itemn, '' + (d && d.name || it)); txt(el.itemt, d && d.tip || ''); el.itemg.innerHTML = uiGlyph(it); el.item.style.setProperty('--ic', d && d.css || ''); } el.item.classList.toggle('on', it !== null); if (v.i === 0) $('#t-fire').classList.toggle('armed', it !== null); }
+  const lk = c.lock, on = !!lk && uiP.copy(lk.pos).project(v.cam).z < 1 && Math.abs(uiP.x) < 1 && Math.abs(uiP.y) < 1; uiCls(el.lock, 'on', on); // seeker lock: a reticle on the car it would chase
+  if (on) { el.lock.style.left = (uiP.x * 50 + 50).toFixed(2) + '%'; el.lock.style.top = (50 - uiP.y * 50).toFixed(2) + '%'; txt(el.lockn, lk.name + ' ' + Math.max(0, Math.round(lk.total - c.total)) + ' m'); }
   if (it !== null) { const fk = uiFireKey(c.player); if (fk !== h.fireKey) { h.fireKey = fk; el.itemk.textContent = fk; el.itemk.hidden = !fk; } }
 
   let bm = '', bs = '', bc = '';
@@ -3713,7 +3751,7 @@ function updateCam(v, dt) { // chase camera: up follows the surface under the ca
     v.fov += (62 + 20 * Math.min(1, sp01) + (bo ? 8 : 0) - v.fov) * Math.min(1, dt * 4); v.shake *= Math.exp(-6 * dt);
   }
   tB.copy(v.camF); if (v.orbit) tB.applyAxisAngle(v.camU, Math.sin(SD.time * .21) * 2.4);
-  const dist = 6.6 + sp01 * 2.2 + (bo ? 1 : 0), sh = reduced || SD.state === 'paused' ? 0 : v.shake * .5 + (bo ? .05 : 0) + sp01 * sp01 * .03;
+  const dist = 6.6 + sp01 * 2.2 + (bo ? 1 : 0), sh = reduced || SD.state === 'paused' ? 0 : v.shake * .5 + (bo ? .015 : 0) + sp01 * sp01 * .006; // hits shake hard, speed only hums
   cam.position.copy(c.pos).addScaledVector(tB, -dist).addScaledVector(v.camU, 2.7);
   cam.position.x += (Math.random() - .5) * sh; cam.position.y += (Math.random() - .5) * sh; cam.position.z += (Math.random() - .5) * sh;
   cam.up.copy(v.camU); cam.lookAt(look.copy(c.pos).addScaledVector(tB, 12).addScaledVector(v.camU, 1.2)); cam.fov = v.fov * (cam.aspect > 2.4 ? .74 : 1); cam.updateProjectionMatrix(); // letterbox views (2 players) would otherwise see a fisheye strip
@@ -3740,7 +3778,7 @@ function frame(now) {
   requestAnimationFrame(frame);
   const dt = Math.min(.05, (now - last) / 1000), live = SD.state === 'drive' || SD.state === 'results'; last = now; pollPads();
   if (SD.state !== 'paused') {
-    acc += dt; while (acc >= STEP) { SD.stepAll(STEP); acc -= STEP; }
+    acc += dt; while (acc >= STEP) { SD.stepAll(STEP); acc -= STEP; } SD.blend(acc / STEP);
     SD.time += dt;
     for (let i = 0; i < RN; i++) rainBase[i * 3 + 1] = mod(rainBase[i * 3 + 1] - 60 * dt, RB);
     if (!reduced && (flashT -= dt) < 0) { flashT = 5 + Math.random() * 11; flash = 1; } // lightning over the open channel
