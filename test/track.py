@@ -19,8 +19,9 @@ GEO = '''(ti) => { const SD = window.__sd, t = SD.loadTrack(ti), { n, P, T, N, K
   const pads = (t.pads || []).length, secs = t.names.map(x => x[0] + ' @' + Math.round(x.i * ds));
   let calls = 0, inst = 0; t.group.traverse(o => { if (o.isMesh) { calls++; if (o.isInstancedMesh) inst += o.count; } });
   // clear zone: nothing may sit 3 m to 40 m outside either lip of open channel (A < 2.6). Instance centres only.
+  // Whatever stands with an alternate route (within 14 m of its line in plan) is exempt: the destruct module keeps its sites clear of routes.
   let viol = 0, vs = []; const m = new THREE.Matrix4(), q = new THREE.Vector3(), b = new THREE.Vector3();
-  t.group.traverse(o => { if (!o.isInstancedMesh) return; for (let k = 0; k < o.count; k++) { o.getMatrixAt(k, m); q.setFromMatrixPosition(m); let bi = 0, bd = 1e18; for (let i = 0; i < n; i += 2) { const d = q.distanceToSquared(P[i]); if (d < bd) { bd = d; bi = i; } }
+  t.group.traverse(o => { if (!o.isInstancedMesh) return; for (let k = 0; k < o.count; k++) { o.getMatrixAt(k, m); q.setFromMatrixPosition(m); if ((t.spurs || []).some(sp => sp.P.some(p => Math.hypot(p.x - q.x, p.z - q.z) < 14))) continue; let bi = 0, bd = 1e18; for (let i = 0; i < n; i += 2) { const d = q.distanceToSquared(P[i]); if (d < bd) { bd = d; bi = i; } }
     if (A[bi] >= 2.6 || bd > 80 * 80 || (t.clear && !t.clear.some(r => bi * ds >= r[0] && bi * ds <= r[1]))) continue; b.crossVectors(T[bi], N[bi]); q.sub(P[bi]); const x = Math.abs(q.dot(b)), y = q.dot(N[bi]), lip = R[bi] * Math.sin(Math.min(A[bi], Math.PI / 2));
     if (x - lip > 3 && x - lip < 40 && y > -25 && y < 60) { viol++; if (vs.length < 6) vs.push([Math.round(bi * ds), +(x - lip).toFixed(1), +y.toFixed(1)]); } } });
   return { name: t.def.name, len: Math.round(len), n, minY: +minY.toFixed(1), R: [rMin, rMax], A: [+aMin.toFixed(2), +aMax.toFixed(2)], minBendRadius: +minRad.toFixed(1), minBendAt: Math.round(radAt * ds), minRadiusOverR: +minRatio.toFixed(2),

@@ -55,7 +55,62 @@ function buildTrack(def) {
     const s = mod(i * ds + d, len), f = at(s, o.f || (o.f = mk())); lv.copy(pos).sub(f.p).addScaledVector(f.n, -f.R);
     o.x = lv.dot(f.b); o.y = -lv.dot(f.n); o.r = Math.hypot(o.x, o.y) || 1e-6; o.th = Math.atan2(o.x, o.y); o.s = s; o.i = f.i; return o;
   }
-  return { def, len, n, ds, P, T, N, K, R, A, sect, names, kind, water: def.ground === undefined ? -70 : def.ground, at, surf, mk, toWorld, locate };
+  const tk = { def, len, n, ds, P, T, N, K, R, A, sect, names, kind, water: def.ground === undefined ? -70 : def.ground, at, surf, mk, toWorld, locate, spurs: [] };
+  tk.spurs = (def.routes || []).map((r, k) => tkSpur(tk, r, k)); return tk;
+}
+
+/* ================= spurs: alternate routes =================
+   A spur is a short track of its own that leaves the main surface at a fork and either rejoins it at a merge or ends in the air (a jump).
+   It is mapped onto the stretch of main it bypasses: a car on spur k has car.br = k + 1 and car.bu metres along the spur, while car.s
+   and car.total keep advancing in main-track metres (faster than the car covers ground when the spur is the shorter way), so laps,
+   places, gaps and every other module's idea of where the car is stay valid. car.th is the angle on the spur's own cross-section.
+   At a fork the spur surface IS the main surface: same radius, re-centred on the angle tha, covering tha - ma .. tha + ma (the mouth).
+   A car that crosses the fork line inside the mouth is on the spur from there; anything else stays on main. Same at the merge.
+   Route spec (def.routes): { name, note, kind ('pipe' | 'slot' | 'jump'), a, tha, ma, b, thb, mb, open (true: no merge, b is where it should land),
+   pts [[s, lat, dy, R, A, bank?, surface?]] (points placed from the main centreline at s: lat metres to the right, dy metres up),
+   blocks [[u, th, half angle]] (baffles: plates across part of the bore), pads [[u, th]] (speed pads inside), gaps [[u0, u1]] (no surface between: a jump), bait [u, th] (a weapon pickup inside, placed by the weapons module),
+   need (m/s an AI wants at the fork) }. u is metres along the spur. */
+function tkSpur(tk, r, k) {
+  const fr = tk.mk(), perp = (v, t) => v.addScaledVector(t, -v.dot(t)).normalize(), twistTo = (a, t, c) => Math.atan2(t.dot(V().crossVectors(a, c)), a.dot(c));
+  const end = (s, th, m) => { const f = tk.at(s, fr), c = Math.cos(th), sn = Math.sin(th); return { p: tk.toWorld(s, th, 0, V()), t: f.t.clone(), n: f.n.clone().multiplyScalar(c).addScaledVector(f.b, -sn), R: f.R, A: m }; };
+  const e0 = end(r.a, r.tha, r.ma), e1 = r.open ? null : end(r.b, r.thb, r.mb), kinds = tk.def.kinds || [];
+  // the first and last 24 m run straight on in the main surface, so the spur leaves and rejoins with no kink
+  const ctl = [{ p: e0.p, R: e0.R, A: e0.A, bank: 0, kind: r.pts[0] && r.pts[0][6] }, { p: e0.p.clone().addScaledVector(e0.t, 24), R: e0.R, A: e0.A, bank: 0 }];
+  for (const c of r.pts) { const f = tk.at(c[0], fr), rt = V(f.b.x, 0, f.b.z).normalize(); ctl.push({ p: f.p.clone().addScaledVector(rt, c[1]).add(V(0, c[2], 0)), R: c[3], A: c[4], bank: c[5] || 0, kind: c[6] }); }
+  if (e1) ctl.push({ p: e1.p.clone().addScaledVector(e1.t, -24), R: e1.R, A: e1.A, bank: 0 }, { p: e1.p, R: e1.R, A: e1.A, bank: 0 });
+  const m = ctl.length, last = ctl[m - 1].p, lead = e0.p.clone().addScaledVector(e0.t, -50), tail = e1 ? e1.p.clone().addScaledVector(e1.t, 50) : last.clone().multiplyScalar(2).sub(ctl[m - 2].p);
+  const curve = new T3.CatmullRomCurve3([lead].concat(ctl.map(c => c.p), [tail]), false, 'centripetal'), Q = 40, dense = [], acc = [0];
+  for (let q = 0; q <= Q * (m - 1); q++) { dense.push(curve.getPoint((1 + q / Q) / (m + 1))); if (q) acc.push(acc[q - 1] + dense[q].distanceTo(dense[q - 1])); }
+  // evenly spaced samples along a polyline
+  const even = (pl, m) => { const a = [0]; for (let q = 1; q < pl.length; q++) a.push(a[q - 1] + pl[q].distanceTo(pl[q - 1])); const l = a[a.length - 1], o = [];
+    for (let i = 0, q = 0; i <= m; i++) { const d = i * l / m; while (q < a.length - 2 && a[q + 1] < d) q++; o.push(pl[q].clone().lerp(pl[q + 1], clamp((d - a[q]) / (a[q + 1] - a[q] || 1), 0, 1))); } return o; };
+  // a spline through hand-placed points bends hardest right at the points: relax it (30 passes, about 10 m of smoothing), then space the samples evenly again
+  let P = even(dense, Math.max(4, Math.round(acc[acc.length - 1] / 2.5)));
+  for (let it = 0; it < 30; it++) { const o = P.map(v => v.clone()); for (let i = 1; i < P.length - 1; i++) P[i].copy(o[i - 1]).add(o[i + 1]).multiplyScalar(.25).addScaledVector(o[i], .5); }
+  let L = 0; for (let i = 1; i < P.length; i++) L += P[i].distanceTo(P[i - 1]);
+  const sc = L / acc[acc.length - 1], n = Math.max(4, Math.round(L / 2.5)), ds = L / n, T = [], N = [], K = [], R = new Float32Array(n + 1), A = new Float32Array(n + 1), kind = new Uint8Array(n + 1);
+  P = even(P, n); for (let q = 0; q < acc.length; q++) acc[q] *= sc; // where the control points fall along the relaxed line
+  for (let i = 0; i <= n; i++) T[i] = P[Math.min(n, i + 1)].clone().sub(P[Math.max(0, i - 1)]).normalize();
+  for (let i = 0; i <= n; i++) N[i] = perp(V(0, 1, 0), T[i]);
+  ctl[0].bank = ctl[1].bank = twistTo(N[0], T[0], e0.n); if (e1) ctl[m - 1].bank = ctl[m - 2].bank = twistTo(N[n], T[n], e1.n); // the ends roll to lie in the main surface
+  let ck = 0;
+  for (let c = 0; c < m - 1; c++) { const a = ctl[c], b = ctl[c + 1], i0 = Math.round(acc[c * Q] / ds), i1 = c === m - 2 ? n + 1 : Math.round(acc[(c + 1) * Q] / ds); if (a.kind) ck = Math.max(0, kinds.indexOf(a.kind));
+    for (let i = i0; i < i1; i++) { let f = (i - i0) / Math.max(1, Math.round(acc[(c + 1) * Q] / ds) - i0); f = f * f * (3 - 2 * f); R[i] = lerp(a.R, b.R, f); A[i] = Math.min(PI, lerp(a.R * a.A, b.R * b.A, f) / R[i]); kind[i] = ck; N[i].applyAxisAngle(T[i], lerp(a.bank, b.bank, f)); } } // width, not angle, is what eases: a wide flat mouth can narrow into a small pipe
+  for (const g of r.gaps || []) for (let i = 0; i <= n; i++) if (i * ds > g[0] && i * ds < g[1]) A[i] = 0; // a gap: no surface, the car has to fly it
+  for (let i = 0; i <= n; i++) { const a = Math.max(0, i - 2), b = Math.min(n, i + 2); K[i] = T[b].clone().sub(T[a]).multiplyScalar(1 / ((b - a) * ds)); }
+  const mk = tk.mk, bv = V(), tf = mk(), lv = V();
+  function at(u, o) { const x = clamp(u, 0, L - 1e-4) / ds, i = Math.floor(x), j = i + 1, f = x - i;
+    o.p.lerpVectors(P[i], P[j], f); o.t.lerpVectors(T[i], T[j], f).normalize(); o.n.lerpVectors(N[i], N[j], f); perp(o.n, o.t); o.b.crossVectors(o.t, o.n); o.k.lerpVectors(K[i], K[j], f);
+    o.R = lerp(R[i], R[j], f); o.A = lerp(A[i], A[j], f); o.i = i; return o; }
+  function surf(i, th, h, out) { const c = Math.cos(th), s = Math.sin(th), rr = R[i]; bv.crossVectors(T[i], N[i]); return out.copy(P[i]).addScaledVector(N[i], rr * (1 - c) + h * c).addScaledVector(bv, rr * s - h * s); }
+  function toWorld(u, th, h, out) { const f = at(u, tf), c = Math.cos(th), sn = Math.sin(th); return out.copy(f.p).addScaledVector(f.n, f.R * (1 - c) + h * c).addScaledVector(f.b, f.R * sn - h * sn); }
+  function locate(pos, i0, o) { // as the main one, but o.s is metres along the spur and may fall before 0 or past L: the point is then off the spur
+    let i = clamp(i0 | 0, 0, n), d = 0; for (let q = 0; q < 8; q++) { d = lv.subVectors(pos, P[i]).dot(T[i]); const st = Math.round(d / ds); if (!st || i + st < 0 || i + st > n) break; i += st; }
+    const u = i * ds + d, f = at(u, o.f || (o.f = mk())); lv.copy(pos).sub(f.p).addScaledVector(f.n, -f.R);
+    o.x = lv.dot(f.b); o.y = -lv.dot(f.n); o.r = Math.hypot(o.x, o.y) || 1e-6; o.th = Math.atan2(o.x, o.y); o.s = u; o.i = f.i; return o; }
+  const span = mod(r.b - r.a, tk.len), gap = r.open ? last.distanceTo(tk.at(r.b, fr).p) : 0, rate = span / (L + gap);
+  return { k, def: r, name: r.name, kind: r.kind, open: !!r.open, a: r.a, b: r.b, tha: r.tha, ma: r.ma, thb: r.thb || 0, span, L, len: L, n, ds, rate, P, T, N, K, R, A, kinds: kind, at, surf, toWorld, locate, mk,
+    sOf: u => mod(r.a + u * rate, tk.len), blocks: (r.blocks || []).map(b => ({ u: b[0], th: b[1], w: b[2] })), pads: (r.pads || []).map(b => ({ u: b[0], th: b[1], r: 2.6, len: 12 })), need: r.need || 0 };
 }
 
 /* track definitions: pts are [x, y, z, R, A, name?, note?, bank?, surface?]. R = cross-section radius, A = half-angle of surface (PI = closed pipe),
@@ -76,6 +131,11 @@ SD.trackDefs.push({ id: 'outfall9', name: 'OUTFALL 9', pts: (() => {
     [-460, 32, 100, 14, 1.2, 'OUTFALL DROP', 'Open channel · crest'], [-300, 10, 10, 16, 1.15], [-150, 1, -4, 16, 1.15]);
   return raw; })(),
   pads: [[0, 190, .9], [1, 300, PI, 3, 150], [1, 375, -2.1], [3, 150, -.9], [4, 190, 2.2], [4, 290, PI], [4, 390, -2.2]],
+  routes: [
+    { name: 'SPILLWAY LEAP', note: 'Broken chute · carry speed', kind: 'jump', a: 1950, tha: -.5, ma: .22, b: 2260, thb: -.5, mb: .4, need: 68,
+      pts: [[2015, -12, 1.5, 6, .9], [2048, -16, 1.5, 6, .9], [2076, -16, 1.5, 6, .9], [2104, -16, 5.5, 6, .9], [2138, -16, 5, 6, .9], [2166, -16, 1.5, 6, .9], [2196, -12, 1.6, 6, .9]], gaps: [[140, 184]], pads: [[236, 0], [268, 0]], bait: [205, 0] },
+    { name: 'RELIEF MAIN', note: 'Tight pipe inside the riser', kind: 'pipe', a: 2440, tha: .55, ma: .2, b: 3290, thb: .5, mb: .4, need: 40,
+      pts: [[2500, 12, -.5, 10, 2.2], [2560, 22, -1, 8, PI], [2650, 36, -2, 8, PI], [2760, 42, -3, 8, PI], [2880, 42, -4, 8, PI], [3000, 40, -5.5, 8, PI], [3100, 34, -8.5, 8, PI], [3180, 22, -7, 8, PI], [3240, 11, -1.5, 10, 2.2]], blocks: [[250, 0, .7], [480, 1.6, .7]], bait: [520, -1.2] }],
   theme: { fog: 0x0a1519, flash: 0x5d7f96, sky: 0x6d94a6, ground: 0x141a1e, moon: 0x8fb4ff, moonI: .95, moonDir: [-.4, 1, .3], density: .0014,
     city: { n: 240, x: 80, z: 350, r0: 900, r1: 1800, sq: .8, h: 520, a0: 0, a1: 2 * PI, lit: .22, win: ['#ffb45a', '#7fe9ee', '#e6f2f4'] },
     marks: [['gates', 60, -300, 0], ['stacks', 1010, 150, 1.3], ['mast', -150, 390], ['mast', 320, 930], ['tank', 40, 300], ['tank', 190, 360]] } });
@@ -101,6 +161,13 @@ SD.trackDefs.push({ id: 'penstock4', name: 'PENSTOCK 4', upright: true, pts: (()
   return raw; })(),
   pads: [[0, 150, -.9], [0, 200, .9], [1, 240, PI, 3, 200], [1, 340, -2.2, 3, 200], [2, 150, .98], [2, 150, -.98], [3, 110, 1.35, 3, 85], [4, 170, PI, 4, 140], [5, 200, 2.05], [5, 320, -2.05], [5, 440, 2.05], [6, 90, PI / 2 + 90 * PI / 120, 9, 60, PI / 2]],
   spiral: [6, 240], tower: [330, 95, 34, 86],
+  routes: [
+    { name: 'UNDERSLUICE', note: 'Gate under the weir · pads', kind: 'slot', a: 1395, tha: .5, ma: .2, b: 1840, thb: .5, mb: .4, need: 40,
+      pts: [[1450, 11, -.7, 9, 2.3], [1500, 12, -5.9, 7, PI], [1560, 12, -14.3, 7, PI], [1630, 12, -23.5, 7, PI], [1700, 12, -14.8, 7, PI], [1750, 11, -7.6, 7, PI], [1790, 10, -1.8, 9, 2.3]], blocks: [[190, 0, .8], [340, PI, .8]], pads: [[110, 0], [268, PI]] },
+    { name: 'BASIN BYPASS', note: 'Tight pipe under the bowl', kind: 'pipe', a: 1885, tha: -.55, ma: .2, b: 2305, thb: -.55, mb: .4, need: 40,
+      pts: [[1940, -13, -1.5, 10, 2.2], [1985, -27, -4, 9, PI], [2055, -44, -6, 9, PI], [2135, -40, -6, 9, PI], [2205, -24, -3, 9, PI], [2262, -9.5, 1.6, 10, 2.4]], blocks: [[160, 0, .7]], bait: [200, 1.4] },
+    { name: 'SCOUR CUT', note: 'Hatch in the wall · tight', kind: 'pipe', a: 4185, tha: -.8, ma: .28, b: 4490, thb: -.8, mb: .4, need: 40,
+      pts: [[4250, -15, 3.1, 8, 2.4], [4295, -27, 3, 7, PI], [4335, -30, 3, 7, PI], [4375, -27, 3, 7, PI], [4420, -15, 3.3, 8, 2.4]], blocks: [[150, -PI / 2, .8]], bait: [185, PI / 2] }],
   theme: { fog: 0x110d1b, flash: 0x9079d6, sky: 0x8a7cb8, ground: 0x1c1512, moon: 0xffa869, moonI: .85, moonDir: [-.6, .5, .25], density: .0012,
     city: { n: 170, x: 40, z: 140, r0: 800, r1: 1600, sq: 1, h: 640, a0: -1.25, a1: 1.7, lit: .3, win: ['#ff6a4d', '#c9a0ff', '#ffd9a0'] },
     marks: [['dam', 40, 140, 2.25, 880, 4.05, 250], ['stacks', 760, -250, 2.2], ['mast', 650, 530], ['mast', -340, -430], ['tank', 50, -430], ['tank', 200, -480]] } });
@@ -126,6 +193,13 @@ SD.trackDefs.push({ id: 'drylake27', name: 'DRY LAKE 27', upright: true, world: 
     raw.push([-520, Y, 0, 36, .85, 0, 0, .12], [-420, Y, 0, RW, RA, 'RUNWAY 27', 0, 0, 'tarmac'], [-300, Y, 0, RW, RA]);
     for (const c of raw) if (c[7]) c[1] += c[3] * (1 - Math.cos(c[7])); // a banked channel dips on its low side: lift it so the floor stays above the lake bed
     return raw; })(),
+  routes: [
+    { name: 'HULL 4', note: 'Through the wreck · pads', kind: 'slot', a: 160, tha: -.26, ma: .045, b: 450, thb: -.24, mb: .07, need: 40,
+      pts: [[235, -30, 3.4, 30, .16, 0, 'tarmac'], [275, -36, 4, 5.5, PI, 0, 'alu'], [310, -36.5, 4, 5.5, PI], [345, -36, 4, 5.5, PI], [385, -30, 3.4, 30, .16, 0, 'tarmac']], blocks: [[150, -1.1, 1]], pads: [[110, .45], [185, .45]] },
+    { name: 'CULVERT', note: 'Pipe through the berm', kind: 'pipe', a: 1360, tha: .6, ma: .16, b: 1730, thb: .6, mb: .35, need: 40,
+      pts: [[1460, 19, -.3, 9, 2, .2, 'pipe'], [1500, 27, -.8, 6, PI], [1545, 30, -.8, 6, PI], [1590, 27, -.8, 6, PI], [1630, 19, -.3, 9, 2, .2]], blocks: [[160, 0, .8]], bait: [200, -1.3] },
+    { name: 'BONEYARD CUT', note: 'Sand trough · jump the scrap', kind: 'jump', a: 2975, tha: .5, ma: .12, b: 3455, thb: .5, mb: .22, need: 66,
+      pts: [[3070, 31, -.5, 16, .9, .3, 'sand'], [3130, 45, -.7, 14, 1, .35], [3180, 50, -.7, 14, 1, .35], [3230, 50, 2.6, 14, 1, .35], [3270, 50, 2.6, 14, 1, .35], [3320, 46, -.7, 14, 1, .35], [3370, 31, -.5, 16, .9, .3]], gaps: [[176, 212]], bait: [245, 0] }],
   pads: [[0, 300, .22], [0, 420, -.22], [1, 150, PI], [2, 150, -.95, 3, 110], [3, 80, .95], [3, 160, -.95], [4, 60, PI, 2, 240], [4, 120, -2, 2, 240], [6, 180, -.6, 2, 150]], // none on the dune: a surge on the ramp would overshoot the landing
   // fog is the haze distant things fade into: the sky dome's horizon band, '#d8bc8e', taken to linear light. moon is the sun here.
   theme: { fog: 0xaf8145, flash: 0xaf8145, sky: 0x8fb0dc, ground: 0x7a5a36, moon: 0xffc98a, moonI: 1.8, moonDir: TK_SUN, density: .00046, hemiI: .66, rain: 0, storm: 0, exposure: .92, bloom: .3 } });

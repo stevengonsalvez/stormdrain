@@ -13,6 +13,16 @@ const tkPadTex = canvasTex(64, 64, (g, w, h) => {
 });
 const tkPadMat = new T3.MeshBasicMaterial({ map: tkPadTex, color: new T3.Color(2.6, 1.7, .35), transparent: true, blending: T3.AdditiveBlending, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
 const tkWrap = a => mod(a + PI, 2 * PI) - PI;
+// alternate routes on the night tracks: the main concrete, but the painted chevrons glow alarm red and the edges carry hazard dashes
+let tkSpurMat = null;
+function tkNightSpur() {
+  if (tkSpurMat) return tkSpurMat;
+  const g2 = canvasTex(512, 1024, (g, w, h) => { g.fillStyle = '#000'; g.fillRect(0, 0, w, h); g.lineCap = 'square'; g.lineJoin = 'miter';
+    for (const [y, a, lw] of [[150, .95, 20], [260, .5, 14], [660, .95, 20], [770, .5, 14]]) { g.strokeStyle = `rgba(255,70,50,${a})`; g.lineWidth = lw; g.beginPath(); g.moveTo(146, y + 96); g.lineTo(256, y); g.lineTo(366, y + 96); g.stroke(); }
+    g.fillStyle = 'rgba(255,150,40,.8)'; for (let y = 20; y < h; y += 64) g.fillRect(6, y, 8, 34); });
+  g2.encoding = T3.sRGBEncoding;
+  return tkSpurMat = new T3.MeshStandardMaterial({ map: concrete, emissiveMap: g2, emissive: 0xffffff, emissiveIntensity: 1.6, roughness: .4, metalness: .15, side: T3.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+}
 const TK_STENCIL = '"Saira Stencil One", Impact, sans-serif', TK_MONO = '"Share Tech Mono", monospace';
 // sign atlas tiles in pixels [x, y, w, h] on a 1024 square: lap gate banner, one tile per section name, chevrons, flat swatches (cyan, sodium, paint)
 const TK_BANNER = [0, 0, 1024, 200], TK_CHEV = [0, 768, 384, 128], TK_SW = [[20, 950, 8, 8], [100, 950, 8, 8], [180, 950, 8, 8]], tkSectTile = k => [(k % 2) * 512, 208 + (k >> 1) * 136, 512, 128];
@@ -87,6 +97,112 @@ function tkKit(track) {
   };
   return { b, p, p2, tmp, o, m4, q, push, frm, local, put, beam, rod, slab, hring, sign, decal, floor, paint, stripe, inst, signMesh };
 }
+/* surface of one spur as a geometry: M quads round, wound to face into the channel, one material group per surface kind.
+   uvOf(sp, i, th, out) maps a vertex, shade(sp, i) is its vertex colour. flip turns the normals outward: the night tunnel mesh is lit that
+   way round (it is what keeps its concrete dark under the moon), and a spur has to match it. */
+function tkSpurGeo(sp, M, uvOf, shade, flip) {
+  const rows = sp.n + 1, cols = M + 1, pos = new Float32Array(rows * cols * 3), nor = new Float32Array(rows * cols * 3), uv = new Float32Array(rows * cols * 2), col = new Float32Array(rows * cols * 3), byKind = [], idx = [], b = V(), p = V(), u2 = new T3.Vector2();
+  for (let i = 0; i < rows; i++) { const A = Math.max(sp.A[i], .001), sh = shade ? shade(sp, i) : 1; b.crossVectors(sp.T[i], sp.N[i]);
+    for (let j = 0; j <= M; j++) { const th = -A + 2 * A * j / M, c = Math.cos(th), s = Math.sin(th), k = i * cols + j; sp.surf(i, th, 0, p); pos.set([p.x, p.y, p.z], k * 3);
+      const ns = flip ? -1 : 1; nor.set([ns * (c * sp.N[i].x - s * b.x), ns * (c * sp.N[i].y - s * b.y), ns * (c * sp.N[i].z - s * b.z)], k * 3); uvOf(sp, i, th, u2); uv.set([u2.x, u2.y], k * 2); col.set([sh, sh, sh], k * 3); } }
+  for (let i = 0; i < sp.n; i++) { if (sp.A[i] < .01 || sp.A[i + 1] < .01) continue; const l = byKind[sp.kinds[i]] || (byKind[sp.kinds[i]] = []); for (let j = 0; j < M; j++) { const a = i * cols + j, c = a + cols; l.push(a, a + 1, c, a + 1, c + 1, c); } } // a gap has no surface
+  const g = new T3.BufferGeometry(); byKind.forEach((l, k) => { g.addGroup(idx.length, l.length, k); for (const v of l) idx.push(v); });
+  g.setAttribute('position', new T3.BufferAttribute(pos, 3)); g.setAttribute('normal', new T3.BufferAttribute(nor, 3)); g.setAttribute('uv', new T3.BufferAttribute(uv, 2)); g.setAttribute('color', new T3.BufferAttribute(col, 3)); g.setIndex(idx); return g;
+}
+/* holes in the main surface: returns rowCut(sample, A, M), which flags the quads (M across, from -A to A) of one row that lie inside the bore
+   of a spur near its fork or its merge. The builders leave those out, so the way into a route is a real opening and not a drive through a wall.
+   On open channel the strip of wall left between a hole and the lip goes too: no lintel hanging across the mouth. */
+function tkCutter(track) {
+  const sp = track.spurs, o = {}, p = V(), len = track.len, fl = new Uint8Array(64); if (!sp.length) return null;
+  const hit = (s, th) => {
+    for (const q of sp) { const da = mod(s - q.a + len / 2, len) - len / 2, db = mod(s - q.b + len / 2, len) - len / 2, nearA = da > 0 && da < 150, nearB = !q.open && db < 0 && db > -150; if (!nearA && !nearB) continue;
+      track.toWorld(s, th, 0, p); const L = q.locate(p, nearA ? Math.min(q.n, Math.round(da / q.ds)) : Math.max(0, q.n + Math.round(db / q.ds)), o), f = L.f;
+      if (L.s > 1 && L.s < q.L - 1 && f.A > .01 && L.r < f.R - .3 && L.r > f.R - 7 && (f.A >= PI - .02 || Math.abs(L.th) < f.A)) return true; }
+    return false; };
+  return (i, A, M) => { const s = (i + .5) * track.ds; let lo = -1, hi = M;
+    for (let j = 0; j < M; j++) { fl[j] = hit(s, -A + 2 * A * (j + .5) / M) ? 1 : 0; if (fl[j] && A < 2.6) { if (j < M / 2) lo = j; else hi = Math.min(hi, j); } }
+    for (let j = 0; j <= lo; j++) fl[j] = 1; for (let j = hi; j < M; j++) fl[j] = 1; return fl; };
+}
+// true if world point p is inside the bore of any spur, or within m of it: scenery of the main track stays out of there
+function tkSpurNear(track) {
+  const c = V(); return (p, m) => { for (const sp of track.spurs) for (let j = 0; j <= sp.n; j += 2) { const r = sp.R[j] + m; if (c.copy(sp.P[j]).addScaledVector(sp.N[j], sp.R[j]).distanceToSquared(p) < r * r) return true; } return false; };
+}
+
+/* ================= alternate routes: surface, rails, signs, baffles, pads =================
+   One builder for both worlds. Night: the spur, its rails and its signs glow alarm red. Desert: hazard yellow paint, nothing glows.
+   Every fork gets two boards on the lip before it, three arrows and two gate lines painted on the main surface, and a post at each edge of
+   the mouth (the posts are what a car clips when it misses). o: night, mats (one per surface kind), uv(sp, i, th, out), shade(sp, i),
+   and for the desert bank (sand material), skin (outer skin material per surface kind, for hulls and pipes) and scrap (material of the junk under a gap) */
+const TKR_ARROW = [672, 0, 160, 256], TKR_HAZ = [864, 0, 160, 128], TKR_WARN = [880, 160, 8, 8], TKR_PAD = [672, 272, 160, 232], tkrBoard = k => [0, k * 136, 640, 128];
+function tkDrawRoutes(g, track, night) {
+  const warn = night ? '#ff4a36' : '#e9b21e', ink = night ? '#d5e2e4' : '#1b1917', bg = night ? '#070a0c' : '#e2ad22', sub = night ? '#ff9a2e' : '#1b1917';
+  g.clearRect(0, 0, 1024, 512); g.textBaseline = 'middle'; g.textAlign = 'left'; g.lineJoin = 'miter'; g.lineCap = 'butt';
+  track.spurs.forEach((sp, k) => { const t = tkrBoard(k), d = sp.tha < 0 ? -1 : 1, ax = d < 0 ? 70 : 570, tx = d < 0 ? 138 : 26, y = t[1];
+    g.fillStyle = bg; g.fillRect(0, y, 640, 128); g.fillStyle = night ? warn : ink; g.fillRect(0, y, 640, 8); g.fillRect(0, y + 120, 640, 8);
+    g.beginPath(); g.moveTo(ax + d * 48, y + 64); g.lineTo(ax - d * 4, y + 20); g.lineTo(ax - d * 4, y + 46); g.lineTo(ax - d * 48, y + 46); g.lineTo(ax - d * 48, y + 82); g.lineTo(ax - d * 4, y + 82); g.lineTo(ax - d * 4, y + 108); g.fill(); // arrow towards the mouth
+    g.fillStyle = ink; g.font = '400 58px ' + TK_STENCIL; g.fillText(sp.name, tx, y + 50, 474); g.fillStyle = sub; g.font = '23px ' + TK_MONO; g.fillText((sp.def.note || '').toUpperCase(), tx + 2, y + 100, 474); });
+  g.strokeStyle = warn; g.lineWidth = 30; for (const y of [128, 240]) { g.beginPath(); g.moveTo(694, y); g.lineTo(752, y - 96); g.lineTo(810, y); g.stroke(); } // surface arrow: two chevrons, pointing along the track
+  g.save(); g.beginPath(); g.rect(864, 0, 160, 128); g.clip(); g.fillStyle = night ? '#1a0707' : '#1b1917'; g.fillRect(864, 0, 160, 128); g.fillStyle = warn;
+  for (let x = 736; x < 1024; x += 64) { g.beginPath(); g.moveTo(x, 128); g.lineTo(x + 128, 0); g.lineTo(x + 160, 0); g.lineTo(x + 32, 128); g.fill(); } g.restore(); // hazard stripes
+  g.fillStyle = warn; g.fillRect(868, 148, 32, 32);
+  g.strokeStyle = night ? '#ff9a2e' : '#e9b21e'; g.lineWidth = 20; for (const y of [352, 426, 500]) { g.beginPath(); g.moveTo(696, y); g.lineTo(752, y - 60); g.lineTo(808, y); g.stroke(); } // painted pad
+}
+function tkRoutes(track, grp, o) {
+  if (!track.spurs.length) return;
+  const { n, P, T, N, R, A, len, ds } = track, night = o.night, tf = track.mk(), lo = {}, rp = [], ru = [], rl = [], pp = [], pu = [], bk = [], bku = [], bkc = [], dark = [], lit = [], scrap = [], u2 = new T3.Vector2();
+  const qa = V(), qb = V(), qc = V(), qd = V(), p = V(), p2 = V(), b = V(), nr = V(), lt = V(), m4 = new T3.Matrix4(), ob = new T3.Object3D();
+  const ruv = (t, u, v) => ru.push((t[0] + t[2] * u) / 1024, 1 - (t[1] + t[3] * (1 - v)) / 512);
+  const quad = (a, c, d, e, t, u0, u1, v0, v1) => { for (const [v, uu, vv] of [[a, u0, v0], [c, u1, v0], [d, u0, v1], [c, u1, v0], [e, u1, v1], [d, u0, v1]]) { rp.push(v.x, v.y, v.z); ruv(t, uu, vv); } }; // a c / d e: faces the side that sees a to c running left to right with d above
+  const dec = (sh, u, th, lenS, wid, t, lift) => { // decal on the surface of a sheet (main track or spur), image top along the track
+    const dth = wid / sh.at(u, tf).R, ku = Math.max(1, Math.ceil(lenS / 4)), kv = 3, h = lift || .09;
+    for (let a = 0; a < ku; a++) for (let c = 0; c < kv; c++) { const s0 = u + (a / ku - .5) * lenS, s1 = u + ((a + 1) / ku - .5) * lenS, t0 = th + (c / kv - .5) * dth, t1 = th + ((c + 1) / kv - .5) * dth;
+      sh.toWorld(s0, t0, h, qa); sh.toWorld(s0, t1, h, qb); sh.toWorld(s1, t0, h, qc); sh.toWorld(s1, t1, h, qd); quad(qa, qb, qc, qd, t, c / kv, (c + 1) / kv, a / ku, (a + 1) / ku); } };
+  const box = (list, pos, basis, sx, sy, sz) => { ob.position.copy(pos); if (basis) ob.quaternion.setFromRotationMatrix(basis); else ob.quaternion.set(0, 0, 0, 1); ob.scale.set(sx, sy, sz); ob.updateMatrix(); list.push(ob.matrix.clone()); };
+  const frame = (f, th) => { const c = Math.cos(th), s = Math.sin(th); nr.copy(f.n).multiplyScalar(c).addScaledVector(f.b, -s); lt.copy(f.n).multiplyScalar(s).addScaledVector(f.b, c); return m4.makeBasis(p2.copy(lt).negate(), nr, f.t); }; // x = left, y = off the surface, z = along
+  const onMain = (q, s) => { const M = track.locate(q, Math.floor(mod(s, len) / ds), lo); return Math.abs(M.r - M.f.R) < 1.6 && Math.abs(M.th) < M.f.A + .05; }; // still lying in the main surface: no rail, no bank there
+  track.spurs.forEach((sp, k) => {
+    const mesh = new T3.Mesh(tkSpurGeo(sp, 24, o.uv, o.shade, night), o.mats); mesh.frustumCulled = false; grp.add(mesh);
+    for (let i = 0; i < sp.n; i++) { // lips: glowing rails at night, banks of sand down to the lake bed by day
+      const A0 = sp.A[i], A1 = sp.A[i + 1]; if (A0 > (night ? 3 : 1.45) || A1 > (night ? 3 : 1.45) || A0 < .01 || A1 < .01) continue;
+      for (const sg of [-1, 1]) { sp.surf(i, sg * A0, 0, qa); sp.surf(i + 1, sg * A1, 0, qc); if (onMain(qa, sp.sOf(i * sp.ds)) || onMain(qc, sp.sOf(i * sp.ds))) continue;
+        if (night) { sp.surf(i, sg * A0, .5, qb); sp.surf(i + 1, sg * A1, .5, qd); for (const v of [qa, qc, qb, qb, qc, qd]) rl.push(v.x, v.y, v.z); }
+        else { const toe = (lp, j, out) => { b.crossVectors(sp.T[j], sp.N[j]); b.y = 0; b.normalize(); out.copy(lp).addScaledVector(b, sg * (Math.max(0, lp.y - track.water) * 2.4 + .6)); out.y = track.water - .05; }; toe(qa, i, qb); toe(qc, i + 1, qd);
+          for (const v of sg > 0 ? [qa, qb, qc, qc, qb, qd] : [qa, qc, qb, qc, qd, qb]) { bk.push(v.x, v.y, v.z); bku.push(v.x / 14, v.z / 14); bkc.push(1, 1, 1); } } } }
+    if (o.skin) { const M = 20, byKind = {}; // outer skin a hand's width outside every enclosed stretch, so a hull or a pipe takes the sun from outside
+      for (let i = 0; i < sp.n; i++) { const mat = o.skin[sp.kinds[i]]; if (!mat || sp.A[i] < 1.2 || sp.A[i + 1] < 1.2) continue; const l = byKind[sp.kinds[i]] || (byKind[sp.kinds[i]] = { pos: [], nor: [], uv: [], mat });
+        const vert = (r, j) => { const A = sp.A[r], th = -A + 2 * A * j / M, c = Math.cos(th), sn = Math.sin(th); b.crossVectors(sp.T[r], sp.N[r]); sp.surf(r, th, -.3, p); l.pos.push(p.x, p.y, p.z); l.nor.push(sn * b.x - c * sp.N[r].x, sn * b.y - c * sp.N[r].y, sn * b.z - c * sp.N[r].z); o.uv(sp, r, th, u2); l.uv.push(u2.x, u2.y); };
+        for (let j = 0; j < M; j++) { vert(i, j); vert(i + 1, j); vert(i, j + 1); vert(i, j + 1); vert(i + 1, j); vert(i + 1, j + 1); } }
+      for (const kk in byKind) { const l = byKind[kk], g = new T3.BufferGeometry(); g.setAttribute('position', new T3.Float32BufferAttribute(l.pos, 3)); g.setAttribute('normal', new T3.Float32BufferAttribute(l.nor, 3)); g.setAttribute('uv', new T3.Float32BufferAttribute(l.uv, 2)); const m = new T3.Mesh(g, l.mat); m.frustumCulled = false; grp.add(m); } }
+    // the approach, on the main surface
+    const f0 = track.at(sp.a, track.mk()), sg = sp.tha < 0 ? -1 : 1, wid = Math.min(7, 2 * sp.ma * f0.R * .62);
+    for (let j = 0; j < 3; j++) dec(track, sp.a - 150 + 45 * j, sp.tha, 16, wid, TKR_ARROW);
+    for (const e of [-1, 1]) { const th = sp.tha + e * (sp.ma + .8 / f0.R); dec(track, sp.a - 32, sp.tha + e * sp.ma, 64, .7, TKR_WARN); if (Math.abs(th) > f0.A) continue;
+      frame(f0, th); box(dark, track.toWorld(sp.a, th, 1.7, p), m4, .55, 3.4, .55); box(lit, track.toWorld(sp.a, th, 3.75, p), m4, .9, .7, .9); }
+    for (const back of [200, 75]) { const i = Math.floor(mod(sp.a - back, len) / ds) % n; if (A[i] > 2.2) continue; b.crossVectors(T[i], N[i]);
+      track.surf(i, sg * A[i], 0, p); p2.copy(p).addScaledVector(N[i], 2.6); m4.makeBasis(qa.copy(b).negate(), N[i], T[i]); box(dark, p2, m4, .4, 5.2, .4);
+      p2.copy(p).addScaledVector(N[i], 5.4).addScaledVector(b, -sg * 3.2); box(dark, qb.copy(p2).addScaledVector(T[i], .16), m4, 11.6, 2.6, .2);
+      qa.copy(p2).addScaledVector(b, -5.5).addScaledVector(N[i], -1.1); qb.copy(qa).addScaledVector(b, 11); qc.copy(qa).addScaledVector(N[i], 2.2); qd.copy(qb).addScaledVector(N[i], 2.2); quad(qa, qb, qc, qd, tkrBoard(k), 0, 1, 0, 1); }
+    for (const bl of sp.blocks) for (let j = 0; j < 8; j++) { const a0 = bl.th - bl.w + 2 * bl.w * j / 8, a1 = a0 + bl.w / 4; // baffle: a striped plate standing 3.2 m off the wall
+      sp.toWorld(bl.u, a0, 0, qa); sp.toWorld(bl.u, a1, 0, qb); sp.toWorld(bl.u, a0, 3.2, qc); sp.toWorld(bl.u, a1, 3.2, qd); quad(qa, qb, qc, qd, TKR_HAZ, j / 8, (j + 1) / 8, 0, 1); quad(qb, qa, qd, qc, TKR_HAZ, (j + 1) / 8, j / 8, 0, 1); }
+    for (const g of sp.def.gaps || []) for (const u of [g[0] - 3, g[1] + 3]) { const f = sp.at(u, tf), w = 2 * f.A * f.R; dec(sp, u, 0, 3.4, w * .96, TKR_HAZ); // the edges of a gap: hazard paint and a marker on each lip
+      for (const e of [-1, 1]) { frame(f, e * f.A); box(lit, sp.toWorld(u, e * f.A, 1, p), m4, .7, 2, .7); } }
+    if (!night) for (const g of sp.def.gaps || []) for (let j = 0; j < 3; j++) { const f = sp.at(lerp(g[0] + 7, g[1] - 7, j / 2), tf); frame(f, 0); p.copy(f.p).addScaledVector(lt, (j - 1) * 2.5); p.y = track.water + 1.3; box(scrap, p, m4, 12.2, 2.6, 2.5); } // scrap containers lying across the gap, under the flight path
+    for (const pd of sp.pads) { const r = sp.at(pd.u, tf).R; if (!night) { dec(sp, pd.u, pd.th, pd.len, pd.r * 2, TKR_PAD); continue; }
+      const pt = (u, v) => { sp.toWorld(pd.u + (u - .5) * pd.len, pd.th + (v - .5) * 2 * pd.r / r, .08, p); pp.push(p.x, p.y, p.z); pu.push(v, u * 2); };
+      for (let a = 0; a < 5; a++) for (let c = 0; c < 4; c++) { const u0 = a / 5, u1 = (a + 1) / 5, v0 = c / 4, v1 = (c + 1) / 4; pt(u0, v0); pt(u0, v1); pt(u1, v0); pt(u1, v0); pt(u0, v1); pt(u1, v1); } }
+    if (night) for (let i = 10; i < sp.n; i += 20) { const q = sp.P[i]; if (sp.N[i].y < .85 || q.y < -62) continue; let ok = true; // pylons down to the water wherever nothing of the main track is in the way
+      for (let j = 0; j < n && ok; j += 2) if (Math.hypot(P[j].x - q.x, P[j].z - q.z) < R[j] + 5) ok = false;
+      if (ok) box(dark, p.set(q.x, (q.y - .4 - 69.5) / 2, q.z), null, 2.6, q.y - .4 + 69.5, 2.6); }
+  });
+  const flat = (arr, uvs, mat, order) => { if (!arr.length) return; const g = new T3.BufferGeometry(); g.setAttribute('position', new T3.Float32BufferAttribute(arr, 3)); if (uvs) g.setAttribute('uv', new T3.Float32BufferAttribute(uvs, 2)); const m = new T3.Mesh(g, mat); m.frustumCulled = false; if (order) m.renderOrder = order; grp.add(m); return g; };
+  const inst = (list, mat) => { if (!list.length) return; const m = new T3.InstancedMesh(tkBox, mat, list.length); list.forEach((e, i) => m.setMatrixAt(i, e)); m.frustumCulled = false; grp.add(m); };
+  const tex = canvasTex(1024, 512, g => tkDrawRoutes(g, track, night)); tex.encoding = T3.sRGBEncoding;
+  flat(rp, ru, new T3.MeshBasicMaterial({ map: tex, color: night ? new T3.Color(1.9, 1.9, 1.9) : new T3.Color(1, 1, 1), alphaTest: .4, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }));
+  if (document.fonts && document.fonts.load) Promise.all([document.fonts.load('58px ' + TK_STENCIL), document.fonts.load('23px ' + TK_MONO)]).then(() => { tkDrawRoutes(tex.image.getContext('2d'), track, night); tex.needsUpdate = true; }).catch(() => {});
+  flat(rl, null, new T3.MeshBasicMaterial({ color: new T3.Color(1.15, .17, .11), side: T3.DoubleSide })); flat(pp, pu, tkPadMat, 2);
+  const bg = flat(bk, bku, o.bank); if (bg) { bg.setAttribute('color', new T3.Float32BufferAttribute(bkc, 3)); bg.computeVertexNormals(); }
+  inst(dark, night ? tkDark : new T3.MeshLambertMaterial({ color: 0x24262a })); inst(lit, night ? tkBeacon : new T3.MeshLambertMaterial({ color: 0xc98a12 })); if (o.scrap) inst(scrap, o.scrap);
+}
 function buildWorld(track) { return track.def.world === 'desert' ? tkDesert(track) : tkNight(track); }
 
 function tkNight(track) {
@@ -103,10 +219,12 @@ function tkNight(track) {
       uv.set([th / (2 * PI) * 6, r / n * vT], o * 2);
     }
   }
-  for (let r = 0, k = 0; r < n; r++) for (let j = 0; j < M; j++) { const a = r * cols + j, c = a + cols; idx.set([a, c, a + 1, a + 1, c, c + 1], k); k += 6; }
+  const cut = tkCutter(track); let nq = 0;
+  for (let r = 0; r < n; r++) { const fl = cut && cut(r, A[r], M); for (let j = 0; j < M; j++) { if (fl && fl[j]) continue; const a = r * cols + j, c = a + cols; idx.set([a, c, a + 1, a + 1, c, c + 1], nq); nq += 6; } }
   const geo = new T3.BufferGeometry();
-  geo.setAttribute('position', new T3.BufferAttribute(pos, 3)); geo.setAttribute('normal', new T3.BufferAttribute(nor, 3)); geo.setAttribute('uv', new T3.BufferAttribute(uv, 2)); geo.setIndex(new T3.BufferAttribute(idx, 1));
+  geo.setAttribute('position', new T3.BufferAttribute(pos, 3)); geo.setAttribute('normal', new T3.BufferAttribute(nor, 3)); geo.setAttribute('uv', new T3.BufferAttribute(uv, 2)); geo.setIndex(new T3.BufferAttribute(idx.subarray(0, nq), 1));
   grp.add(new T3.Mesh(geo, new T3.MeshStandardMaterial({ map: concrete, emissiveMap: glow, emissive: 0xffffff, emissiveIntensity: 1.5, roughness: .4, metalness: .15, side: T3.DoubleSide })));
+  tkRoutes(track, grp, { night: true, mats: [tkNightSpur()], uv: (sp, i, th, out) => out.set(th / (2 * PI) * 6, i * sp.ds / 40) }); // alternate routes: same wet concrete, their own warning glow
   const closed = i => A[mod(i, n)] > 3.1, open = i => A[mod(i, n)] < 2.6;
 
   /* ---- lip rails on open channel: cyan on the left, sodium on the right ---- */
@@ -299,7 +417,7 @@ function tkNight(track) {
 SD.on('step', () => {
   const ps = track && track.pads; if (!ps || SD.locked) return;
   for (let k = 0; k < SD.cars.length; k++) {
-    const c = SD.cars[k]; if (!c.on || c.surge > .9) continue;
+    const c = SD.cars[k]; if (!c.on || c.br || c.surge > .9) continue; // a car on an alternate route is not on the main surface: its pads are handled with the route
     for (let j = 0; j < ps.length; j++) {
       const pd = ps[j], d = mod(c.s - pd.s + track.len / 2, track.len) - track.len / 2; if (d < -pd.len / 2 - 1 || d > pd.len / 2 + 1) continue;
       if (Math.abs(tkWrap(c.th - pd.th)) * track.R[pd.i] > pd.r + .6) continue;
@@ -451,15 +569,15 @@ function tkDesert(track) {
   const shade = i => kind[i] === K_FLOOR ? shedShade(i) : kind[i] === K_ALU || kind[i] === K_PIPE ? lerp(1, .36, clamp((A[i] - 2.2) / .9, 0, 1)) : 1;
   track.shade = Float32Array.from({ length: n }, (_, i) => shade(i)); // 1 in the open, down to .36 under a roof: for anything that wants to dim itself indoors
   const uvOf = (i, th, r, out) => { const k = kind[i], s = r * ds; if (k === K_ALU) out.set(th / (2 * PI) + .5, s / 5); else if (k === K_PIPE) out.set(th / (2 * PI) * 4, s / 10); else { const w = k === K_FLOOR ? 12 : k === K_SAND ? 14 : 16; out.set(th * R[i] / w + .5, s / w); } return out; };
-  const M = 40, rows = n + 1, cols = M + 1, uv2 = new T3.Vector2();
+  const M = 40, rows = n + 1, cols = M + 1, uv2 = new T3.Vector2(), cut = tkCutter(track); let mats;
   { const pos = new Float32Array(rows * cols * 3), nor = new Float32Array(rows * cols * 3), uv = new Float32Array(rows * cols * 2), col = new Float32Array(rows * cols * 3), byKind = KT.map(() => []);
     for (let r = 0; r < rows; r++) { const i = r % n, sh = shade(i); b.crossVectors(T[i], N[i]);
       for (let j = 0; j <= M; j++) { const th = -A[i] + 2 * A[i] * j / M, c = Math.cos(th), s = Math.sin(th), k = r * cols + j;
         track.surf(i, th, 0, p); pos.set([p.x, p.y, p.z], k * 3); nor.set([c * N[i].x - s * b.x, c * N[i].y - s * b.y, c * N[i].z - s * b.z], k * 3); uvOf(i, th, r, uv2); uv.set([uv2.x, uv2.y], k * 2); col.set([sh, sh, sh], k * 3); } }
-    for (let r = 0; r < n; r++) for (let j = 0; j < M; j++) { const a = r * cols + j, c = a + cols; byKind[kind[r]].push(a, a + 1, c, a + 1, c + 1, c); } // wound to face into the channel
+    for (let r = 0; r < n; r++) { const fl = cut && cut(r, A[r], M); for (let j = 0; j < M; j++) { if (fl && fl[j]) continue; const a = r * cols + j, c = a + cols; byKind[kind[r]].push(a, a + 1, c, a + 1, c + 1, c); } } // wound to face into the channel
     const geo = new T3.BufferGeometry(), idx = []; byKind.forEach((l, k) => { geo.addGroup(idx.length, l.length, k); for (const v of l) idx.push(v); });
     geo.setAttribute('position', new T3.BufferAttribute(pos, 3)); geo.setAttribute('normal', new T3.BufferAttribute(nor, 3)); geo.setAttribute('uv', new T3.BufferAttribute(uv, 2)); geo.setAttribute('color', new T3.BufferAttribute(col, 3)); geo.setIndex(idx);
-    const mats = { tarmac: tkMatte(tkTarmac), pipe: tkSurf(tkPipeTex, { roughness: .8 }), floor: tkMatte(tkSlab), alu: tkSurf(tkAluTex, { alphaTest: .5, roughness: .55, metalness: .35 }), sand: tkMatte(tkSandTex) };
+    mats = { tarmac: tkMatte(tkTarmac), pipe: tkSurf(tkPipeTex, { roughness: .8 }), floor: tkMatte(tkSlab), alu: tkSurf(tkAluTex, { alphaTest: .5, roughness: .55, metalness: .35 }), sand: tkMatte(tkSandTex) };
     grp.add(new T3.Mesh(geo, KT.map(k => mats[k]))); }
   { // outer skins for the hulls and the pipeline, a hand's width outside the running surface, so the outside takes full sun
     const pos = [], nor = [], uv = [], idx = [[], []]; let base = 0;
@@ -473,11 +591,11 @@ function tkDesert(track) {
   /* ---- ground, and banks of sand (concrete in the hangar) from each lip of open channel down to it ---- */
   const lake = tkLake.clone(); lake.needsUpdate = true; lake.repeat.set(110, 110);
   const ground = new T3.Mesh(new T3.PlaneGeometry(7700, 7700), new T3.MeshLambertMaterial({ map: lake })); ground.rotation.x = -PI / 2; ground.position.set(90, G0, 171); grp.add(ground);
-  const bankW = new Float32Array(n * 2); // how far each bank reaches out from the lip, per side
+  const bankW = new Float32Array(n * 2), nearSpur = tkSpurNear(track); // how far each bank reaches out from the lip, per side
   { const pos = [], uv = [], col = [], toe = [V(), V(), V(), V()], lip = [V(), V(), V(), V()], cS = new T3.Color(1, 1, 1), cF = tkSrgb('#b1ada3');
     const edge = (i, sg, lp, tp) => { track.surf(i, sg * A[i], 0, lp); b.crossVectors(T[i], N[i]); tmp.set(b.x, 0, b.z).normalize(); const h = Math.max(0, lp.y - G0), w = h * (kind[i] === K_FLOOR ? .35 : 2.4) + .6; bankW[i * 2 + (sg > 0 ? 1 : 0)] = w; tp.copy(lp).addScaledVector(tmp, sg * w); tp.y = G0 - .05; };
     for (let i = 0; i < n; i++) { const j = (i + 1) % n; if (A[i] > 1.45 || A[j] > 1.45) continue; // past that the lips curl over and there is nothing for sand to lie against
-      for (const sg of [-1, 1]) { edge(i, sg, lip[0], toe[0]); edge(j, sg, lip[1], toe[1]); const c = kind[i] === K_FLOOR ? cF : cS, sh = kind[i] === K_FLOOR ? shedShade(i) : 1;
+      for (const sg of [-1, 1]) { edge(i, sg, lip[0], toe[0]); edge(j, sg, lip[1], toe[1]); let thru = false; for (let k = 0; k <= 6 && !thru; k++) thru = nearSpur(tmp.copy(lip[0]).lerp(toe[0], k / 6), 1); if (thru) continue; /* an alternate route runs through here: no sand across it */ const c = kind[i] === K_FLOOR ? cF : cS, sh = kind[i] === K_FLOOR ? shedShade(i) : 1;
         for (const v of sg > 0 ? [lip[0], toe[0], lip[1], lip[1], toe[0], toe[1]] : [lip[0], lip[1], toe[0], lip[1], toe[1], toe[0]]) { pos.push(v.x, v.y, v.z); uv.push(v.x / 14, v.z / 14); col.push(c.r * sh, c.g * sh, c.b * sh); } } }
     const geo = new T3.BufferGeometry(); geo.setAttribute('position', new T3.Float32BufferAttribute(pos, 3)); geo.setAttribute('uv', new T3.Float32BufferAttribute(uv, 2)); geo.setAttribute('color', new T3.Float32BufferAttribute(col, 3)); geo.computeVertexNormals();
     grp.add(new T3.Mesh(geo, tkMatte(tkSandTex))); }
@@ -633,6 +751,12 @@ function tkDesert(track) {
   // a landmark's shadow can be lifted off the ground and laid back (the 'frame' handler below does it when the destruct target falls or is reset)
   for (const lm of marks) { const set = on => { for (let i = lm.from; i < lm.to; i++) shPos.array[i] = on ? sp[i] : 0; shPos.needsUpdate = true; }; lm.hide = () => set(false); lm.show = () => set(true); }
   kit.signMesh(grp, canvasTex(1024, 1024, g => tkDrawDesertAtlas(g, track)), 1, g => tkDrawDesertAtlas(g, track));
+
+  /* ---- alternate routes: the same surfaces as the main track, drawn just proud of it where the two lie together ---- */
+  tkRoutes(track, grp, { night: false, mats: KT.map(k => { const m = mats[k].clone(); m.polygonOffset = true; m.polygonOffsetFactor = m.polygonOffsetUnits = -1; return m; }), bank: tkMatte(tkSandTex), scrap: new T3.MeshLambertMaterial({ color: 0x7a3f24 }),
+    skin: { [K_ALU]: new T3.MeshStandardMaterial({ map: tkSkinTex, alphaTest: .5, roughness: .7, metalness: .1 }), [K_PIPE]: new T3.MeshStandardMaterial({ map: tkPipeTex, roughness: .85, metalness: .2 }) },
+    shade: (u, i) => lerp(1, .36, clamp((u.A[i] - 2.2) / .9, 0, 1)),
+    uv: (u, i, th, out) => { const k = u.kinds[i], s = i * u.ds; if (k === K_ALU) out.set(th / (2 * PI) + .5, s / 5); else if (k === K_PIPE) out.set(th / (2 * PI) * 4, s / 10); else { const w = k === K_FLOOR ? 12 : k === K_SAND ? 14 : 16; out.set(th * u.R[i] / w + .5, s / w); } return out; } });
 
   /* ---- for the destructible scenery module: stretches of open channel whose 3 m to 40 m margins hold nothing of mine ---- */
   track.clear = runs(i => A[i] < 1.45 && !noBuild[i] && N[i].y > .9 && Math.max(bankW[i * 2], bankW[i * 2 + 1]) < 13, 16).map(r => [sAt(r[0]), sAt(r[1])]);
