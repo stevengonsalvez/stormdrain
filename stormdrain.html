@@ -47,17 +47,17 @@ body { background: var(--ink); color: var(--mist); overflow: hidden; font-family
 /* centre column, top down: clock, last lap, state tag, alert, countdown. Offsets are in each element's own em (its font-size differs from the HUD's). */
 .h-time { position: absolute; left: 50%; top: calc(.667em + var(--sat)); transform: translateX(-50%); font: 400 1.5em/1 var(--f-mono); letter-spacing: .04em; white-space: nowrap; }
 .h-time.done { color: var(--pc); }
-.h-last { position: absolute; left: 50%; top: calc(var(--ht) + 2.1em); transform: translateX(-50%); display: flex; align-items: center; gap: .7em; white-space: nowrap; padding: .34em .7em .26em; background: var(--plate); border-bottom: 1px solid var(--line); opacity: 0; transition: opacity .25s; }
+.h-last { position: absolute; left: 50%; top: calc(var(--ht) + 5.5em); transform: translateX(-50%); display: flex; align-items: center; gap: .7em; white-space: nowrap; padding: .34em .7em .26em; background: var(--plate); border-bottom: 1px solid var(--line); opacity: 0; transition: opacity .25s; }
 .h-last.on { opacity: 1; }
 .h-last b { font: 400 1.2em/1 var(--f-mono); }
 .h-last i { font: 400 1.2em/1 var(--f-mono); font-style: normal; color: var(--mist-dim); } .h-last i:empty { display: none; }
 .h-last.gain i { color: var(--cyan); } .h-last.loss i { color: var(--sodium); }
 .h-last em { display: none; font: 700 .95em/1 var(--f-label); font-style: normal; letter-spacing: .2em; text-transform: uppercase; color: var(--ink); background: var(--sodium); padding: .22em .4em .14em; text-shadow: none; }
 .h-last.final em { display: block; }
-.h-tag { position: absolute; left: 50%; top: calc(4.7em + var(--sat)); transform: translateX(-50%); white-space: nowrap; padding: .28em 0 .22em; opacity: 0; transition: opacity .15s;
+.h-tag { position: absolute; left: 50%; top: calc(6.7em + var(--sat)); transform: translateX(-50%); white-space: nowrap; padding: .28em 0 .22em; opacity: 0; transition: opacity .15s;
   font: 700 1.3em/1 var(--f-label); letter-spacing: .3em; text-indent: .3em; text-transform: uppercase; color: var(--cyan); border-top: 1px solid currentColor; border-bottom: 1px solid currentColor; }
 .h-tag.on { opacity: 1; } .h-tag.warn { color: var(--alarm); }
-.h-alert { position: absolute; left: 50%; top: calc(6.2em + var(--sat)); transform: translateX(-50%); white-space: nowrap; display: none; padding: .3em .7em .22em;
+.h-alert { position: absolute; left: 50%; top: calc(7.6em + var(--sat)); transform: translateX(-50%); white-space: nowrap; display: none; padding: .3em .7em .22em;
   font: 700 1.45em/1 var(--f-label); letter-spacing: .26em; text-indent: .26em; text-transform: uppercase; color: var(--ink); background: var(--alarm); text-shadow: none; }
 .h-alert.on { display: block; animation: ui-blink .5s steps(1) infinite; }
 .h-big { position: absolute; left: 50%; top: 40%; transform: translate(-50%, -50%); text-align: center; white-space: nowrap; opacity: 0; transition: opacity .25s; color: var(--mist); }
@@ -72,14 +72,22 @@ body { background: var(--ink); color: var(--mist); overflow: hidden; font-family
 @keyframes ui-pop-b { from { transform: scale(1.4); opacity: .1; } }
 @keyframes ui-blink { 50% { opacity: .5; } }
 
-/* held item and shield, bottom centre */
+/* power slots, top centre under the clock: 1 is what the fire button uses, 2 waits behind it. Each power has its own colour (--ic) and mark */
+.h-pow { position: absolute; left: 50%; top: calc(var(--ht) + 2.2em); transform: translateX(-50%); display: flex; gap: .5em; align-items: stretch; }
+.h-slot { display: flex; align-items: center; gap: .55em; min-width: 9em; padding: .36em .7em .3em .5em; white-space: nowrap; background: var(--plate); border: 1px solid var(--line); color: var(--mist-dim); font: 600 1.1em/1 var(--f-label); letter-spacing: .18em; text-transform: uppercase; }
+.h-slot.on { color: var(--ic, var(--sodium)); border-color: currentColor; box-shadow: inset 0 -.16em 0 currentColor; }
+.h-slot + .h-slot { font-size: .9em; } .h-slot + .h-slot.on { opacity: .85; }
+.h-slot i { flex: none; font: 400 .9em/1 var(--f-mono); font-style: normal; letter-spacing: 0; padding: .2em .4em .12em; border: 1px solid currentColor; }
+.h-slot svg { display: block; width: 1.7em; height: 1.7em; flex: none; } .h-slot .g { display: block; } .h-slot .g:empty { display: none; }
+.h-slot .nm { display: flex; flex-direction: column; gap: .3em; } .h-slot b { font-weight: 600; } .h-slot small { font: 400 .58em/1 var(--f-mono); letter-spacing: .06em; color: var(--mist); } .h-slot small:empty { display: none; }
+.h-slot kbd { font: 400 .86em/1 var(--f-mono); letter-spacing: 0; color: var(--mist); border: 1px solid var(--mist-dim); padding: .22em .42em .14em; margin-left: .3em; } .h-slot kbd[hidden], .h-slot kbd:empty { display: none; }
+/* shield and slow-mo timers, bottom centre */
 .h-kit { position: absolute; left: 50%; bottom: var(--hb); transform: translateX(-50%); display: flex; gap: .6em; align-items: stretch; }
 .h-chip { display: none; align-items: center; gap: .5em; padding: .36em .7em .28em .6em; white-space: nowrap; background: var(--plate); border: 1px solid currentColor; font: 600 1.05em/1 var(--f-label); letter-spacing: .2em; text-transform: uppercase; }
 .h-chip.on { display: flex; }
 .h-chip svg { display: block; width: 1.35em; height: 1.35em; flex: none; }
 .h-chip .g { display: block; }
-.h-chip.item { color: var(--ic, var(--sodium)); } .h-chip.shield { color: var(--cyan); }
-.h-chip.item { font-size: 1.3em; } .h-chip .nm { display: flex; flex-direction: column; gap: .3em; } .h-chip small { font: 400 .58em/1 var(--f-mono); letter-spacing: .06em; color: var(--mist); } .h-chip small:empty { display: none; }
+.h-chip.shield { color: var(--cyan); }
 .h-chip.slowc { color: #8f9bff; } .h-chip.slowc kbd { border: 0; padding: 0; margin-left: 0; color: inherit; font-size: 1em; min-width: 3ch; }
 /* seeker lock: reticle on the car a held seeker would chase */
 .h-lock { position: absolute; display: none; width: 4.6em; height: 4.6em; margin: -2.3em 0 0 -2.3em; border: 2px solid #ff4d3d; border-radius: 50%; box-shadow: 0 0 .5em rgba(255, 77, 61, .6), inset 0 0 .5em rgba(255, 77, 61, .35); pointer-events: none;
@@ -156,7 +164,7 @@ body { background: var(--ink); color: var(--mist); overflow: hidden; font-family
 .is-touch .h-map { bottom: auto; top: calc(var(--ht) + 5em); }
 .is-touch .h-kit { left: var(--hl); transform: none; bottom: auto; top: calc(var(--ht) + var(--mh) + 6em); flex-direction: column; align-items: flex-start; }
 .is-touch .hud.no-map .h-kit { top: calc(var(--ht) + 5em); }
-.is-touch .h-chip.item kbd, .is-touch .h-sect, .is-touch .h-board { display: none !important; }
+.is-touch .h-slot kbd, .is-touch .h-sect, .is-touch .h-board { display: none !important; }
 
 /* ================= menus ================= */
 #menu { position: absolute; inset: 0; display: none; color: var(--mist); }
@@ -279,7 +287,7 @@ body { background: var(--ink); color: var(--mist); overflow: hidden; font-family
     <div class="m-title">
       <div class="m-grid">
         <div class="m-head">
-          <div class="m-eyebrow"><b>BUILD 0.9</b><span id="m-info">Outfall 9</span></div>
+          <div class="m-eyebrow"><b>BUILD 0.10</b><span id="m-info">Outfall 9</span></div>
           <div class="m-hazard"></div>
           <h1 class="m-word">STORMDRAIN</h1>
           <p class="m-premise">The flood tunnels under the drowned city run dry for six hours a night. Hold your speed and the ceiling is road.</p>
@@ -1720,7 +1728,7 @@ function raceStep(dt) {
       and keeps the cheapest as an offset from the driver's own line. Also sets rubber-band power and decides when to fire.
    3. SD.aiDrive (120 Hz): pursuit steering toward the lane with feed-forward for track bend and gravity, lip guard, boost bursts,
       recovery, and roll control while airborne. No allocation in layers 2 and 3.
-   Per-car state lives in car.ai. Weapons: branches on SD.items[id].kind ('homing' | 'surge' | 'shield' | 'mine' | 'shock' | 'slow'), reads car.warn and
+   Per-car state lives in car.ai. Weapons: branches on SD.items[id].kind ('homing' | 'surge' | 'shield' | 'mine' | 'shock' | 'slow' | 'direct'), reads car.warn and
    car.shield, listens for 'hit'. Unknown kinds fall back to a guess from the name, then to a generic rule. */
 const AI_PLAN = 6, AI_LIP = 2.6, AI_BAND = 220, AI_SUP = 16;
 // Indexed by car id, so a name always has the same colours. With one human, ids 1..7 fill the grid front to back: the quick ones start mid-pack.
@@ -1851,6 +1859,7 @@ function aiSafe(t, sa, sb, grip, m) {
   const w = Math.acos(x), d = aiWrap(t - c0); return Math.abs(d) <= w ? t : c0 + (d < 0 ? -w : w);
 }
 function aiKindOf(s) {
+  if (/direct|straight|unguided/.test(s)) return 7;
   if (/ahead|homing|missile|rocket|seek|torpedo|bolt|dart|lance|harpoon/.test(s)) return 1;
   if (/shock|wave|pulse|emp|nova|quake|near|area/.test(s)) return 5;
   if (/speed|surge|turbo|nitro|rush|jet/.test(s)) return 2;
@@ -1985,13 +1994,14 @@ function aiPlan(c, a, i) {
     else if (kd === 4) go = !spB && (B && B.human ? mercy < 20 : a.gH > mercy * 10) && (gB > 5 && gB < 40 && latB < 6 || over && gB < 150); // easy: nobody mines a human. All levels: no mine left in a human's path meant for someone else
     else if (kd === 5) go = a.dN < 26 * 26 && a.dH > 34 * 34 || warn && c.warn < .35;
     else if (kd === 6) go = !spH && c.place > 1 && (gA < 150 || over);
+    else if (kd === 7) go = !spA && gA > 6 && gA < 140 && Math.abs(aiDel(A.th, th, free)) * R < 3.5; // unguided: only with the target in its own lane
     else go = warn || gA < 90 || gB < 30 || a.hold > 5;
     if (kd === 5 && warn && c.warn < .35) a.wait = 0; // no time to dither
     // never sit on an item for ever (it blocks the next pickup), but do not dump it on someone who is being spared
-    if (!go && a.hold > p.hoard + (kd === 5 ? 25 : 12)) go = kd === 1 ? !spA || a.hold > 40 : kd === 4 ? !spB && a.gH > mercy * 10 || a.hold > 40 : kd === 5 ? a.dH > 34 * 34 : kd === 6 ? !spH || a.hold > 40 : true;
+    if (!go && a.hold > p.hoard + (kd === 5 ? 25 : 12)) go = kd === 1 || kd === 7 ? !spA || a.hold > 40 : kd === 4 ? !spB && a.gH > mercy * 10 || a.hold > 40 : kd === 5 ? a.dH > 34 * 34 : kd === 6 ? !spH || a.hold > 40 : true;
     if ((a.wait -= dtp) <= 0 && go) {
       a.fire = true; a.wait = .6;
-      if (kd === 1 && A && A.human && A.ai) A.ai.aimT = race.time; else if (kd === 4 && B && B.human && B.ai && gB < 60) B.ai.aimT = race.time; else if (kd === 6) for (const o of SD.cars) if (o.human && o.ai) o.ai.aimT = race.time;
+      if ((kd === 1 || kd === 7) && A && A.human && A.ai) A.ai.aimT = race.time; else if (kd === 4 && B && B.human && B.ai && gB < 60) B.ai.aimT = race.time; else if (kd === 6) for (const o of SD.cars) if (o.human && o.ai) o.ai.aimT = race.time;
     }
   }
 }
@@ -2065,14 +2075,14 @@ SD.on('drive', dt => {
   aiRefOn = best > -1e8 || !!(race && race.demo && cnt); aiRef[0] = best > -1e8 ? best : cnt ? sum / cnt : 0;
   for (let k = 0; k < cs.length; k++) { const c = cs[k]; if (!c.human || c.auto) SD.aiDrive(c, dt); }
 });
-/* ================= weapons: pickups, six powers, seekers, mines =================
+/* ================= weapons: pickups, seven powers, seekers, rockets, mines =================
    Everything is simulated in track space (s along, th around) on the 'step' event and drawn on 'frame' from three pooled
    InstancedMeshes: pickup lamps, pickup docks, and one fresnel "orb" mesh that draws eel segments, fatbergs, shield bubbles,
    flashes and shock domes. No lights, no per-frame allocation.
-   Publishes: SD.pickups, SD.items, SD.wp. Car fields: item (held id), shield (seconds left), warn (seconds until a seeker lands),
+   Publishes: SD.pickups, SD.items, SD.wp. Car fields: item (the power the fire button uses), item2 (the one waiting behind it), shield (seconds left), warn (seconds until a seeker lands),
    lock (the car a held seeker is locked on, or null), slow (seconds of slowed time left), slowing (seconds its own slow-mo has left to run).
    Emits: 'pickup' (car, id), 'fire' (car, id), 'hit' (victim, ownerCar, kind), 'absorb' (shielded car, ownerCar, kind), 'explosion' (pos, radius, ownerCar). */
-const wpK = { respawn: 6, take: 3.1, eelV: 150, eelLife: 6, eelRange: 320, eelHit: 3.4, eelTurn: 34, mineLife: 30, mineHit: 3.3, mineBlast: 7, shock: 30,
+const wpK = { respawn: 6, take: 3.1, eelV: 150, eelLife: 6, eelRange: 320, eelHit: 3.4, eelTurn: 34, rktV: 230, rktLife: 2.2, rktHit: 4, mineLife: 30, mineHit: 3.3, mineBlast: 7, shock: 30,
   shield: 8, slow: 3.5, surge: 2.6, pop: 9, brake: .85, drag: 2.8, spin: 8, imm: 2, airMax: 1.6, keepV: 55, softDrag: 2, kick: 1, kickV: 50, ringT: .5 };
 const wpA = V(), wpB = V(), wpC = V(), wpI = V(), wpFr = { p: V(), t: V(), n: V(), b: V(), k: V(), R: 0, A: 0, i: 0 };
 const wpGap = (a, b) => mod(b - a + track.len / 2, track.len) - track.len / 2; // signed metres along the track from a to b
@@ -2145,7 +2155,7 @@ function wpRoll(c) { // weighted by race place: the leader draws defence, the ba
 
 /* ---------- pools ---------- */
 const wpEels = [], wpMines = [], wpFxs = []; let wpFxI = 0;
-for (let i = 0; i < 10; i++) wpEels.push({ on: false, s: 0, th: 0, v: 0, life: 0, age: 0, seek: 0, ph: 0, owner: null, target: null, pos: V() });
+for (let i = 0; i < 10; i++) wpEels.push({ on: false, dumb: false, s: 0, th: 0, v: 0, life: 0, age: 0, seek: 0, ph: 0, owner: null, target: null, pos: V() });
 for (let i = 0; i < 24; i++) wpMines.push({ on: false, s: 0, th: 0, r: 2.6, kind: 'mine', pos: V(), n: V(), owner: null, age: 0, fuse: 0, ph: 0 });
 for (let i = 0; i < 24; i++) wpFxs.push({ on: false, t: 0, dur: 1, r0: 0, r1: 1, cr: 0, cg: 0, cb: 0, rim: 0, car: null, pos: V() });
 // the hammer's wave front: a band of light that spreads over the track surface itself, floor, walls and ceiling. Three pooled strip meshes
@@ -2203,18 +2213,19 @@ function wpBoom(pos, n, visR, hitR, owner, immune, kind) {
   SD.emit('explosion', pos, visR, owner);
 }
 
-/* ---------- the six powers. Ids keep their working names, players only ever see `name` and `tip` ---------- */
-const wpIds = ['eel', 'sluice', 'valve', 'fatberg', 'hammer', 'stasis'];
+/* ---------- the seven powers. Ids keep their working names, players only ever see `name` and `tip` ---------- */
+const wpIds = ['eel', 'rocket', 'sluice', 'valve', 'fatberg', 'hammer', 'stasis'];
 function wpAhead(s, owner, range) { // nearest unfinished car ahead of s on the track
   const cars = SD.cars; let best = null, bg = range;
   for (let i = 0; i < cars.length; i++) { const c = cars[i]; if (c === owner || c.finished) continue; const g = wpGap(s, c.s); if (g > 0 && g < bg) { bg = g; best = c; } }
   return best;
 }
-SD.items.eel = { name: 'SEEKER', kind: 'homing', tip: 'Locks on the car ahead', lead: .4, tail: 4, use(c) {
+SD.items.eel = { name: 'SEEKER', kind: 'homing', tip: 'Locks on the car ahead', lead: .4, tail: 3.5, use(c, dumb) {
   let e = wpEels[0]; for (let i = 0; i < wpEels.length; i++) { const x = wpEels[i]; if (!x.on) { e = x; break; } if (x.life < e.life) e = x; }
-  e.on = true; e.owner = c; e.target = c.lock || null; e.s = mod(c.s + 4, track.len); e.th = c.th; e.v = Math.max(c.vs + 30, 110); e.life = wpK.eelLife; e.age = 0; e.seek = 0; e.ph = Math.random() * 6;
+  e.on = true; e.dumb = !!dumb; e.owner = c; e.target = dumb ? null : c.lock || null; e.s = mod(c.s + 4, track.len); e.th = c.th; e.v = Math.max(c.vs + 30, dumb ? 160 : 110); e.life = dumb ? wpK.rktLife : wpK.eelLife; e.age = 0; e.seek = 0; e.ph = Math.random() * 6;
   track.toWorld(e.s, e.th, .9, e.pos); wpSfx('missile', .7, c.pos);
 } };
+SD.items.rocket = { name: 'ROCKET', kind: 'direct', tip: 'Fires straight ahead', lead: .5, tail: 3, use(c) { SD.items.eel.use(c, true); } }; // unguided: holds your lane, hits the first car in it
 SD.items.sluice = { name: 'SURGE', kind: 'surge', tip: 'Instant burst of speed', lead: 1, tail: 4, use(c) {
   c.surge = Math.max(c.surge, wpK.surge); burst(c, 40, 18, .5, 2.4, 2.8); wpFx(c.pos, c, .28, 1, 3.6, 1.6, 3.4, 4, 0); wpSfx('surge', .8, c.pos);
 } };
@@ -2246,19 +2257,20 @@ SD.items.stasis = { name: 'SLOW-MO', kind: 'slow', tip: 'Every rival crawls', le
 } };
 // optional HUD extras: glyph = inner SVG for a 24x24 viewBox drawn in currentColor, css = chip colour
 const wpSt = 'fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"';
-Object.assign(SD.items.eel, { css: '#ff4d3d', glyph: `<path d="M3 16c3-7 5 4 8-2s4 3 7-4" ${wpSt}/><circle cx="19.5" cy="8.5" r="2.2" fill="currentColor"/>` });
-Object.assign(SD.items.sluice, { css: '#35e0e6', glyph: `<path d="M4 4v16M20 4v16M4 7h16M8 11l4 4 4-4M8 16l4 4 4-4" ${wpSt}/>` });
-Object.assign(SD.items.valve, { css: '#35e0e6', glyph: `<circle cx="12" cy="12" r="9" ${wpSt}/><path d="M8 7.5v9l7-4.5z" fill="currentColor"/><path d="M16.5 7.5v9" ${wpSt}/>` });
-Object.assign(SD.items.fatberg, { css: '#ff9a2e', glyph: '<path d="M5 16c-3-2-1-7 3-6 0-4 6-5 8-1 4-1 6 4 3 6 1 4-4 5-6 3-3 2-8 1-8-2z" fill="currentColor"/>' });
-Object.assign(SD.items.stasis, { css: '#8f9bff', glyph: `<circle cx="12" cy="12" r="9" ${wpSt}/><path d="M12 7v5l3.5 2" ${wpSt}/>` });
-Object.assign(SD.items.hammer, { css: '#e6f2f4', glyph: `<circle cx="12" cy="12" r="2.6" fill="currentColor"/><circle cx="12" cy="12" r="6.2" ${wpSt}/><circle cx="12" cy="12" r="10" ${wpSt} opacity=".5"/>` });
-function wpUse(c) { const id = c.item, it = id && SD.items[id]; if (!it || !it.use) return false; c.item = null; it.use(c); SD.emit('fire', c, id); return true; }
+Object.assign(SD.items.eel, { css: '#ff4d3d', glyph: `<circle cx="12" cy="12" r="7" ${wpSt}/><path d="M12 2v5M12 17v5M2 12h5M17 12h5" ${wpSt}/><circle cx="12" cy="12" r="2" fill="currentColor"/>` }); // red crosshair
+Object.assign(SD.items.rocket, { css: '#ff9a2e', glyph: '<path d="M12 2c3.2 2.8 4.2 6.6 4.2 11H7.8c0-4.4 1-8.2 4.2-11z" fill="currentColor"/><path d="M7.8 11.5 4.5 16.5h3.3zM16.2 11.5l3.3 5h-3.3z" fill="currentColor"/><path d="M10 15.5 12 22l2-6.5z" fill="currentColor" opacity=".7"/>' }); // orange rocket
+Object.assign(SD.items.fatberg, { css: '#ffe04a', glyph: `<circle cx="12" cy="12" r="5" fill="currentColor"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4M5 5l2.8 2.8M16.2 16.2 19 19M19 5l-2.8 2.8M7.8 16.2 5 19" ${wpSt}/>` }); // yellow spiked mine
+Object.assign(SD.items.sluice, { css: '#62f08a', glyph: `<path d="M4 6l7 6-7 6M13 6l7 6-7 6" ${wpSt}/>` }); // green chevrons
+Object.assign(SD.items.valve, { css: '#35e0e6', glyph: `<path d="M12 2.5 20 5.5v6c0 4.8-3.2 8.3-8 10-4.8-1.7-8-5.2-8-10v-6z" ${wpSt}/>` }); // cyan shield
+Object.assign(SD.items.hammer, { css: '#ff6ad5', glyph: `<circle cx="12" cy="12" r="2.6" fill="currentColor"/><circle cx="12" cy="12" r="6.2" ${wpSt}/><circle cx="12" cy="12" r="10" ${wpSt} opacity=".5"/>` }); // magenta rings
+Object.assign(SD.items.stasis, { css: '#8f9bff', glyph: `<circle cx="12" cy="12" r="9" ${wpSt}/><path d="M12 7v5l3.5 2" ${wpSt}/>` }); // violet clock
+function wpUse(c) { const id = c.item, it = id && SD.items[id]; if (!it || !it.use) return false; c.item = c.item2 || null; c.item2 = null; it.use(c); SD.emit('fire', c, id); return true; } // slot 2 moves up
 
 /* ---------- simulation (120 Hz) ---------- */
 function wpStepEel(e, dt, cars) {
-  e.life -= dt; e.age += dt; e.v = Math.min(wpK.eelV, e.v + 60 * dt); e.s = mod(e.s + e.v * dt, track.len);
+  e.life -= dt; e.age += dt; e.v = e.dumb ? Math.min(wpK.rktV, e.v + 240 * dt) : Math.min(wpK.eelV, e.v + 60 * dt); e.s = mod(e.s + e.v * dt, track.len);
   let tg = e.target; if (tg && (tg.finished || wpGap(e.s, tg.s) < -8)) tg = e.target = null; // slipped past it: look for the next one
-  if (!tg && (e.seek -= dt) <= 0) { e.seek = .25; tg = e.target = wpAhead(e.s, e.owner, wpK.eelRange); if (tg) wpSfx('lock', .5, tg.pos); }
+  if (!tg && !e.dumb && (e.seek -= dt) <= 0) { e.seek = .25; tg = e.target = wpAhead(e.s, e.owner, wpK.eelRange); if (tg) wpSfx('lock', .5, tg.pos); }
   const f = track.at(e.s, wpFr), closed = f.A >= PI - .02;
   if (tg) { let d = tg.th - e.th; if (closed) d = mod(d + PI, 2 * PI) - PI; const mx = wpK.eelTurn / f.R * dt; e.th += clamp(d, -mx, mx); }
   if (closed) e.th = mod(e.th + PI, 2 * PI) - PI; else e.th = clamp(e.th, .08 - f.A, f.A - .08);
@@ -2266,8 +2278,8 @@ function wpStepEel(e, dt, cars) {
   if (tg) { const eta = Math.max(.05, wpGap(e.s, tg.s) / Math.max(15, e.v - tg.vs)); if (!tg.warn || eta < tg.warn) tg.warn = eta; }
   for (let i = 0; i < cars.length; i++) {
     const c = cars[i]; if (c === e.owner) continue; const g = wpGap(e.s, c.s); if (g > 7 || g < -7) continue;
-    const reach = c === tg && !c.on && g < 2.5 ? 9 : wpK.eelHit; // it leaps for a target that is in the air
-    if (c.pos.distanceToSquared(e.pos) < reach * reach) { wpA.copy(e.pos); const own = e.owner; wpEelOff(e, false); wpBoom(wpA, null, 8, 4.5, own, own, 'eel'); return; }
+    const reach = c === tg && !c.on && g < 2.5 ? 9 : e.dumb ? wpK.rktHit : wpK.eelHit; // it leaps for a target that is in the air
+    if (c.pos.distanceToSquared(e.pos) < reach * reach) { wpA.copy(e.pos); const own = e.owner; const kind = e.dumb ? 'rocket' : 'eel'; wpEelOff(e, false); wpBoom(wpA, null, 8, 4.5, own, own, kind); return; }
   }
   if (e.life <= 0) wpEelOff(e, true);
 }
@@ -2294,8 +2306,8 @@ SD.on('step', dt => {
   for (let i = 0; i < wpPk.length; i++) {
     const p = wpPk[i]; if (!p.on) { if ((p.t -= dt) <= 0) p.on = true; continue; }
     for (let k = 0; k < cars.length; k++) {
-      const c = cars[k]; if (c.item || c.finished) continue; const g = wpGap(p.s, c.s); if (g > 5 || g < -5) continue;
-      if (c.pos.distanceToSquared(p.pos) < wpK.take * wpK.take) { p.on = false; p.t = wpK.respawn; c.item = wpRoll(c); wpSfx('pickup', .5, c.pos); burst(c, 12, 9, 3.2, 1.6, .3); SD.emit('pickup', c, c.item); break; }
+      const c = cars[k]; if (c.item && c.item2 || c.finished) continue; const g = wpGap(p.s, c.s); if (g > 5 || g < -5) continue;
+      if (c.pos.distanceToSquared(p.pos) < wpK.take * wpK.take) { p.on = false; p.t = wpK.respawn; const id = wpRoll(c); if (c.item) c.item2 = id; else c.item = id; wpSfx('pickup', .5, c.pos); burst(c, 12, 9, 3.2, 1.6, .3); SD.emit('pickup', c, id); break; }
     }
   }
   for (let i = 0; i < wpEels.length; i++) if (wpEels[i].on) wpStepEel(wpEels[i], dt, cars);
@@ -2310,6 +2322,7 @@ SD.on('frame', dt => {
   for (let i = 0; i < cars.length; i++) { const c = cars[i]; if (c.shield > 0) { const k = c.shield < 1.5 ? .45 + .55 * Math.abs(Math.sin(t * 16)) : .85 + .15 * Math.sin(t * 5 + i); wpPut(c.pos, 2.8, .6 * k, 3.2 * k, 3.8 * k, 2); } if (c.slow > 0) { const k = Math.min(1, c.slow * 2); wpPut(c.pos, 2.5, .25 * k, .3 * k, 1.5 * k, 1); } }
   for (let i = 0; i < wpEels.length; i++) {
     const e = wpEels[i]; if (!e.on) continue; const R = track.R[Math.floor(e.s / track.ds) % track.n];
+    if (e.dumb) { track.toWorld(e.s, e.th, .9, wpA); wpPut(wpA, 1, 10, 4.4, .7, 0); wpPut(wpA, 1.5, 3, 1.3, .2, 1); track.toWorld(e.s - 2.4, e.th, .9, wpA); wpPut(wpA, .7, 5, 1.6, .2, .15); emit(wpA, rv(wpB, 5), 3.2, 1.4, .3, .15 + Math.random() * .2); continue; } // rocket: one hot orange head and its exhaust
     for (let k = 0; k < 5; k++) { // head and four body segments slithering behind it
       track.toWorld(e.s - k * 1.9, e.th + Math.sin(e.age * 16 + e.ph - k * 1.15) * (.6 + .3 * k) / R, .8, wpA);
       const g = 1 - k * .16; if (k) wpPut(wpA, .72 - .1 * k, 4.4 * g, .6 * g, .32 * g, .15); else { wpPut(wpA, .9, 9, 1.8, .8, 0); wpPut(wpA, 1.25, 2.6, .5, .3, 1); }
@@ -2332,7 +2345,7 @@ SD.on('frame', dt => {
 function wpReset() { // per race: everything back in the pools, every pickup lit
   for (const e of wpEels) wpEelOff(e, false); for (const m of wpMines) if (m.on) wpMineOff(m); for (const f of wpFxs) { f.on = false; f.car = null; } for (const w of wpRings) { w.on = false; w.mesh.visible = false; }
   for (const p of wpPk) { p.on = true; p.t = 0; p.pop = 1; }
-  for (const c of SD.pool) { c.shield = 0; c.warn = 0; c.wpFire = false; c.wpImm = 0; c.wpAir = 0; c.wpKick = false; c.item = null; c.lock = null; c.slow = 0; c.slowing = 0; }
+  for (const c of SD.pool) { c.shield = 0; c.warn = 0; c.wpFire = false; c.wpImm = 0; c.wpAir = 0; c.wpKick = false; c.item = c.item2 = null; c.lock = null; c.slow = 0; c.slowing = 0; }
 }
 SD.on('track', tr => { wpBuild(tr); wpReset(); });
 SD.on('raceSetup', wpReset);
@@ -3464,7 +3477,8 @@ function makeHud() {
     <div class="h-tag" data-f="tag"></div><div class="h-alert" data-f="alert"></div>
     <div class="h-big" data-f="big"><b data-f="bigm"></b><span data-f="bigs"></span></div>
     <div class="h-sect" data-f="sect"><b data-f="sn"></b><span data-f="sk"></span></div>
-    <div class="h-kit"><div class="h-chip shield" data-f="shield">${uiSvg(UI_GLYPH.shield)}<span>Shield</span><kbd data-f="shieldt"></kbd></div><div class="h-chip slowc" data-f="slowc"><span>Slow-mo</span><kbd data-f="slowt"></kbd></div><div class="h-chip item" data-f="item"><span class="g" data-f="itemg"></span><span class="nm"><span data-f="itemn"></span><small data-f="itemt"></small></span><kbd data-f="itemk"></kbd></div></div>
+    <div class="h-kit"><div class="h-chip shield" data-f="shield">${uiSvg(UI_GLYPH.shield)}<span>Shield</span><kbd data-f="shieldt"></kbd></div><div class="h-chip slowc" data-f="slowc"><span>Slow-mo</span><kbd data-f="slowt"></kbd></div></div>
+    <div class="h-pow"><div class="h-slot" data-f="s1"><i>1</i><span class="g" data-f="s1g"></span><span class="nm"><b data-f="s1n"></b><small data-f="s1t"></small></span><kbd data-f="itemk"></kbd></div><div class="h-slot" data-f="s2"><i>2</i><span class="g" data-f="s2g"></span><span class="nm"><b data-f="s2n"></b><small data-f="s2t"></small></span></div></div>
     <div class="h-lock" data-f="lock"><b data-f="lockn"></b></div>
     <div class="h-speed" data-f="spd"><b data-f="kmh">0</b><span class="k">km/h</span><div class="h-boost"><i data-f="boost"></i></div></div>
     <canvas class="h-map" data-f="map" aria-hidden="true"></canvas>
@@ -3472,10 +3486,11 @@ function makeHud() {
   $('#huds').appendChild(d); const el = {}; d.querySelectorAll('[data-f]').forEach(e => { el[e.dataset.f] = e; });
   const rows = [...el.board.children].map(li => ({ li, pos: li.children[0], chip: li.children[1], name: li.children[2], gap: li.children[3], car: null, vis: false }));
   const h = { root: d, el, rows, tag: null, sect: -1, sectT: 0, map: null, mapT: 0, boardT: 0, spT: 0, lastT: 0, wrong: 0, alert: null, bigm: null, pop: 0, boost: -1, item: undefined, fireKey: null, camCar: null, fs: '' };
+  h.slots = [1, 2].map(k => ({ root: el['s' + k], n: el['s' + k + 'n'], t: el['s' + k + 't'], g: el['s' + k + 'g'] }));
   uiHuds.push(h); return h;
 }
 function uiHudReset(h) { // forget everything transient so a new race starts from a clean plate
-  h.tag = null; h.alert = null; h.bigm = null; h.item = undefined; h.fireKey = null; h.wrong = 0; h.lastT = 0; h.sectT = 0; h.boardT = 0; h.mapT = 0; h.spT = 0; h.camCar = null; for (const r of h.rows) r.car = null;
+  h.tag = null; h.alert = null; h.bigm = null; h.item = h.item2 = undefined; h.fireKey = null; h.wrong = 0; h.lastT = 0; h.sectT = 0; h.boardT = 0; h.mapT = 0; h.spT = 0; h.camCar = null; for (const r of h.rows) r.car = null;
   h.el.last.classList.remove('on'); h.el.sect.classList.remove('on'); h.el.tag.className = 'h-tag'; h.el.alert.className = 'h-alert'; h.el.big.className = 'h-big';
 }
 SD.on('raceSetup', () => { for (const h of uiHuds) uiHudReset(h); for (const c of SD.pool) c.uiPB = 0; });
@@ -3553,8 +3568,12 @@ function updateHud(v, dt) {
   uiCls(h.root, 'slowed', slowed); const sm = c.slowing > 0; uiCls(h.root, 'slowmo', sm); uiCls(el.slowc, 'on', sm); if (sm) txt(el.slowt, c.slowing.toFixed(1));
   uiCls(h.root, 'warn', warn); const sh = c.shield > 0; uiCls(h.root, 'shielded', sh); uiCls(el.shield, 'on', sh); if (sh) txt(el.shieldt, c.shield < 100 ? '' + Math.ceil(c.shield) : ''); // shield = seconds left
 
-  const it = c.item === undefined || c.item === false || c.item === '' ? null : c.item;
-  if (it !== h.item) { h.item = it; h.fireKey = null; if (it !== null) { const d = SD.items[it]; txt(el.itemn, '' + (d && d.name || it)); txt(el.itemt, d && d.tip || ''); el.itemg.innerHTML = uiGlyph(it); el.item.style.setProperty('--ic', d && d.css || ''); } el.item.classList.toggle('on', it !== null); if (v.i === 0) $('#t-fire').classList.toggle('armed', it !== null); }
+  for (let k = 0; k < 2; k++) { // power slots: 1 is what the fire button uses, 2 waits behind it
+    const id = (k ? c.item2 : c.item) || null, key = k ? 'item2' : 'item'; if (id === h[key]) continue; h[key] = id;
+    const d = id && SD.items[id], sl = h.slots[k]; txt(sl.n, id ? '' + (d && d.name || id) : 'Empty'); txt(sl.t, d && d.tip || ''); sl.g.innerHTML = id ? uiGlyph(id) : ''; sl.root.style.setProperty('--ic', d && d.css || ''); sl.root.classList.toggle('on', !!id);
+    if (!k) { h.fireKey = null; if (v.i === 0) $('#t-fire').classList.toggle('armed', !!id); }
+  }
+  const it = h.item;
   const lk = c.lock, on = !!lk && uiP.copy(lk.pos).project(v.cam).z < 1 && Math.abs(uiP.x) < 1 && Math.abs(uiP.y) < 1; uiCls(el.lock, 'on', on); // seeker lock: a reticle on the car it would chase
   if (on) { el.lock.style.left = (uiP.x * 50 + 50).toFixed(2) + '%'; el.lock.style.top = (50 - uiP.y * 50).toFixed(2) + '%'; txt(el.lockn, lk.name + ' ' + Math.max(0, Math.round(lk.total - c.total)) + ' m'); }
   if (it !== null) { const fk = uiFireKey(c.player); if (fk !== h.fireKey) { h.fireKey = fk; el.itemk.textContent = fk; el.itemk.hidden = !fk; } }
