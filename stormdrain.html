@@ -267,7 +267,7 @@ body { background: var(--ink); color: var(--mist); overflow: hidden; font-family
     <div class="m-title">
       <div class="m-grid">
         <div class="m-head">
-          <div class="m-eyebrow"><b>BUILD 0.7</b><span id="m-info">Outfall 9</span></div>
+          <div class="m-eyebrow"><b>BUILD 0.8</b><span id="m-info">Outfall 9</span></div>
           <div class="m-hazard"></div>
           <h1 class="m-word">STORMDRAIN</h1>
           <p class="m-premise">The flood tunnels under the drowned city run dry for six hours a night. Hold your speed and the ceiling is road.</p>
@@ -371,22 +371,28 @@ function buildTrack(def) {
   const P = curve.getSpacedPoints(n).slice(0, n), T = [], N = [], K = [], R = new Float32Array(n), A = new Float32Array(n), sect = new Uint8Array(n);
   for (let i = 0; i < n; i++) T[i] = P[(i + 1) % n].clone().sub(P[(i - 1 + n) % n]).normalize();
   const perp = (v, t) => v.addScaledVector(t, -v.dot(t)).normalize();
-  if (def.upright) for (let i = 0; i < n; i++) N[i] = perp(V(0, 1, 0), T[i]); // no loops on this circuit: world up keeps every open channel level (bank is added below)
-  else {
+  // the sample nearest each control point: profile keys sit there
+  const at0 = raw.map(c => { const p = V(c[0], c[1], c[2]); let b = 0, bd = 1e9; for (let i = 0; i < n; i++) { const d = P[i].distanceToSquared(p); if (d < bd) { bd = d; b = i; } } return b; });
+  const twistTo = (a, t, c) => Math.atan2(t.dot(V().crossVectors(a, c)), a.dot(c)); // signed angle about t that turns a onto c
+  if (def.upright) { // world up keeps every open channel level (bank is added below). def.free lists control point ranges that loop:
+    for (let i = 0; i < n; i++) N[i] = perp(V(0, 1, 0), T[i]); // through those the frame is carried along instead, then eased to meet world up again at the far end
+    for (const fr of def.free || []) { const i0 = at0[fr[0]], i1 = at0[fr[1]], up1 = N[i1].clone();
+      for (let i = i0 + 1; i <= i1; i++) N[i] = perp(N[i - 1].clone(), T[i]);
+      const tw = twistTo(N[i1], T[i1], up1); for (let i = i0; i <= i1; i++) N[i].applyAxisAngle(T[i], tw * (i - i0) / (i1 - i0)); }
+  } else {
     N[0] = perp(V(0, 1, 0), T[0]);
     for (let i = 1; i < n; i++) N[i] = perp(N[i - 1].clone(), T[i]);
-    const back = perp(N[n - 1].clone(), T[0]), twist = Math.atan2(T[0].dot(V().crossVectors(back, N[0])), back.dot(N[0]));
+    const back = perp(N[n - 1].clone(), T[0]), twist = twistTo(back, T[0], N[0]);
     for (let i = 0; i < n; i++) N[i].applyAxisAngle(T[i], twist * i / n);
   }
   for (let i = 0; i < n; i++) K[i] = T[(i + 1) % n].clone().sub(T[(i - 1 + n) % n]).multiplyScalar(.5 / ds);
-  // profile keys at the sample nearest each control point
-  const at0 = raw.map(c => { const p = V(c[0], c[1], c[2]); let b = 0, bd = 1e9; for (let i = 0; i < n; i++) { const d = P[i].distanceToSquared(p); if (d < bd) { bd = d; b = i; } } return b; });
-  const names = []; let cur = 0;
+  const names = [], kinds = def.kinds || [], kind = new Uint8Array(n); let cur = 0, ck = 0;
   raw.forEach((c, k) => {
     const again = k > 0 && c[5] === raw[0][5]; // naming a late point after the first section hands the run-in to the start line back to it
     if (again) cur = 0; else if (c[5]) { names.push([c[5], c[6]]); cur = names.length - 1; }
+    if (c[8]) ck = Math.max(0, kinds.indexOf(c[8]));
     const c2 = raw[(k + 1) % raw.length], i0 = at0[k]; let i1 = at0[(k + 1) % raw.length]; if (i1 <= i0) i1 += n;
-    for (let i = i0; i < i1; i++) { let f = (i - i0) / (i1 - i0); f = f * f * (3 - 2 * f); R[i % n] = lerp(c[3], c2[3], f); A[i % n] = lerp(c[4], c2[4], f); sect[i % n] = cur; if (c[7] || c2[7]) N[i % n].applyAxisAngle(T[i % n], lerp(c[7] || 0, c2[7] || 0, f)); }
+    for (let i = i0; i < i1; i++) { let f = (i - i0) / (i1 - i0); f = f * f * (3 - 2 * f); R[i % n] = lerp(c[3], c2[3], f); A[i % n] = lerp(c[4], c2[4], f); sect[i % n] = cur; kind[i % n] = ck; if (c[7] || c2[7]) N[i % n].applyAxisAngle(T[i % n], lerp(c[7] || 0, c2[7] || 0, f)); }
     if (c[5] && !again) names[cur].i = i0 % n; // first sample of each section
   });
   const mk = () => ({ p: V(), t: V(), n: V(), b: V(), k: V(), R: 0, A: 0, i: 0 });
@@ -410,12 +416,14 @@ function buildTrack(def) {
     const s = mod(i * ds + d, len), f = at(s, o.f || (o.f = mk())); lv.copy(pos).sub(f.p).addScaledVector(f.n, -f.R);
     o.x = lv.dot(f.b); o.y = -lv.dot(f.n); o.r = Math.hypot(o.x, o.y) || 1e-6; o.th = Math.atan2(o.x, o.y); o.s = s; o.i = f.i; return o;
   }
-  return { def, len, n, ds, P, T, N, K, R, A, sect, names, at, surf, mk, toWorld, locate };
+  return { def, len, n, ds, P, T, N, K, R, A, sect, names, kind, water: def.ground === undefined ? -70 : def.ground, at, surf, mk, toWorld, locate };
 }
 
-/* track definitions: pts are [x, y, z, R, A, name?, note?, bank?]. R = cross-section radius, A = half-angle of surface (PI = closed pipe),
-   bank = roll in radians, positive leans the channel to the right (upright circuits only).
-   Optional per-def fields: upright (world-up frames instead of parallel transport: only for circuits with no loops),
+/* track definitions: pts are [x, y, z, R, A, name?, note?, bank?, surface?]. R = cross-section radius, A = half-angle of surface (PI = closed pipe),
+   bank = roll in radians, positive leans the channel to the right, surface = one of def.kinds, carried on until the next point that names one.
+   Optional per-def fields: upright (world-up frames instead of parallel transport) with free ([[k0, k1]] control point ranges that loop),
+   world ('desert' picks the daylight builder in 11-world.js, anything else is the night city), ground (y of the floor the world stands on:
+   flood water at -70 unless set), kinds (surface names),
    theme (fog, lightning, light tints, skyline, landmarks: see tkTheme), pads ([section, metres in, th, count, gap, th step]),
    spiral ([section, metres per turn]: tunnel light lines corkscrew), tower ([x, z, r, top]: concrete shaft landmark). */
 SD.trackDefs.push({ id: 'outfall9', name: 'OUTFALL 9', pts: (() => {
@@ -458,6 +466,32 @@ SD.trackDefs.push({ id: 'penstock4', name: 'PENSTOCK 4', upright: true, pts: (()
     city: { n: 170, x: 40, z: 140, r0: 800, r1: 1600, sq: 1, h: 640, a0: -1.25, a1: 1.7, lit: .3, win: ['#ff6a4d', '#c9a0ff', '#ffd9a0'] },
     marks: [['dam', 40, 140, 2.25, 880, 4.05, 250], ['stacks', 760, -250, 2.2], ['mast', 650, 530], ['mast', -340, -430], ['tank', 50, -430], ['tank', 200, -480]] } });
 
+/* DRY LAKE 27: an abandoned airfield on a dry lake bed, late afternoon. Everything sits on the desert floor (y = 0) except the pipeline loop
+   and the dune. Runway east, pipeline loop, banked sweep round the control tower, back west through a hangar and two gutted cargo hulls,
+   over the dune and round a banked sand berm onto the runway again. */
+const TK_SUN = [.3, .27, -.92]; // low in the south-east: side-on to both long straights, so hull windows throw shafts across the track
+SD.trackDefs.push({ id: 'drylake27', name: 'DRY LAKE 27', upright: true, world: 'desert', ground: 0, free: [[4, 16]],
+  kinds: ['tarmac', 'pipe', 'floor', 'alu', 'sand'],
+  pts: (() => {
+    const Y = .3, Z = 342, RW = 90, RA = .32, raw = [ // runway: 58 m wide, lips only 4.6 m up
+      [-200, Y, 0, RW, RA, 'RUNWAY 27', 'Flat out · wide open', 0, 'tarmac'], [50, Y, 0, RW, RA], [250, Y, 0, RW, RA],
+      [330, Y, 0, 30, 1.25, 'THE PIPELINE', 'Closed pipe · vertical loop', 0, 'pipe'], [400, Y, 0, 11, PI], [470, Y + 1.5, 0, 11, PI]];
+    for (let k = 0; k <= 8; k++) { const a = k * PI / 4; raw.push([520 + 60 * Math.sin(a), Y + 1.2 + 60 * (1 - Math.cos(a)), 6 * k, 11, PI]); } // points 6 to 14. The spline sags either side of a loop: the base rides a little high so it clears the ground
+    raw.push([570, Y + 1.5, 48, 11, PI], [640, Y, 48, 11, PI], [700, Y, 48, 16, 2.2, 'TOWER BEND', 'Banked sweep', .1, 'tarmac']);
+    for (let k = 1; k <= 5; k++) { const a = k * PI / 6; raw.push([700 + 147 * Math.sin(a), Y, 195 - 147 * Math.cos(a), 20, 1.35, 0, 0, .32]); }
+    raw.push([700, Y, Z, 18, 1.2, 0, 0, .1], [640, Y, Z, 16, 1.2, 'HANGAR 3', 'Half-pipe under the trusses', 0, 'floor'], [540, Y, Z, 16, 1.2], [440, Y, Z, 16, 1.2, 0, 0, 0, 'alu'],
+      [380, Y, Z, 10.5, PI, 'FUSELAGE ROW', 'Gutted hulls · walls and ceiling'], [290, Y, Z, 10.5, PI], [200, Y, Z, 10.5, PI], [170, Y, Z, 10.5, 2.15], [140, Y, Z, 10.5, PI], [50, Y, Z, 10.5, PI], [-40, Y, Z, 10.5, PI],
+      [-100, Y, Z, 26, .85, 'DUNE JUMP', 'Launch crest · banked landing', 0, 'sand'], [-135, Y, Z, 38, .62], [-158, Y + 1, Z, 38, .56], [-195, Y + 5.2, Z, 38, .55], [-228, Y + 9, Z, 38, .55], [-240, Y + 10.1, Z, 38, .56, 0, 0, .02], [-252, Y + 9, Z, 38, .62, 0, 0, .04],
+      [-290, Y + 4.6, Z, 38, .9, 0, 0, .08], [-322, Y + 1, Z, 38, 1, 0, 0, .12], [-345, Y, Z, 38, 1, 0, 0, .14], [-400, Y, Z, 38, 1, 0, 0, .18], [-460, Y, Z, 38, .94, 0, 0, .25], [-520, Y, Z, 38, .88, 'BONEYARD BERM', 'Banked sand', .3]); // narrow ramp, wide catch
+    for (let k = 1; k <= 5; k++) { const a = k * PI / 6; raw.push([-520 - 171 * Math.sin(a), Y, 171 + 171 * Math.cos(a), 36, .85, 0, 0, .3]); }
+    raw.push([-520, Y, 0, 36, .85, 0, 0, .12], [-420, Y, 0, RW, RA, 'RUNWAY 27', 0, 0, 'tarmac'], [-300, Y, 0, RW, RA]);
+    for (const c of raw) if (c[7]) c[1] += c[3] * (1 - Math.cos(c[7])); // a banked channel dips on its low side: lift it so the floor stays above the lake bed
+    return raw; })(),
+  pads: [[0, 300, .22], [0, 420, -.22], [1, 150, PI], [2, 150, -.95, 3, 110], [3, 80, .95], [3, 160, -.95], [4, 60, PI, 2, 240], [4, 120, -2, 2, 240], [6, 180, -.6, 2, 150]], // none on the dune: a surge on the ramp would overshoot the landing
+  // fog is the haze distant things fade into: the sky dome's horizon band, '#d8bc8e', taken to linear light. moon is the sun here.
+  theme: { fog: 0xaf8145, flash: 0xaf8145, sky: 0x8fb0dc, ground: 0x7a5a36, moon: 0xffc98a, moonI: 1.8, moonDir: TK_SUN, density: .00046, hemiI: .66, rain: 0, storm: 0, exposure: .92, bloom: .3 } });
+
+
 /* per-track mood: FOG, FLASH, hemi and moon are shared (00-core.js) and mutated here; the frame loop reads them every view */
 function tkTheme(th) {
   FOG.setHex(th.fog); FLASH.setHex(th.flash); hemi.color.setHex(th.sky); hemi.groundColor.setHex(th.ground);
@@ -469,6 +503,7 @@ SD.loadTrack = i => {
   SD.cfg.track = i; SD.hazards.length = 0; SD.emit('track', track); return track;
 };
 /* ================= world: tunnel mesh, dressing, signage, landmarks, speed pads =================
+   Two builders, picked by def.world: tkNight (the flooded night city of OUTFALL 9 and PENSTOCK 4) and tkDesert (the daylight airfield, second half of this file).
    Built once per track and cached on the def. Everything static is instanced or merged: the whole world is about a dozen draw calls.
    Open channel (A < 2.6) keeps a clear zone from 3 m to 40 m outside both lips for the destructible scenery module:
    only lip-mounted things (lamps, gantry legs, boards) sit closer, everything else is under the channel, on closed pipe, or far away. */
@@ -510,7 +545,55 @@ function tkMakePads(track) { // def.pads rows [section, metres in, th, count, ga
   return out;
 }
 
-function buildWorld(track) {
+/* build kit for the desert world: scratch vectors, instance writers ([matrix, colour index] lists) and quad writers for a sign/paint mesh.
+   The night builder below predates it and keeps its own inline copies of the same helpers. */
+function tkKit(track) {
+  const { n, P, T, N, R, len, ds } = track;
+  const b = V(), p = V(), p2 = V(), tmp = V(), sgc = V(), o = new T3.Object3D(), m4 = new T3.Matrix4(), q = [V(), V(), V(), V()], sgp = [], sgu = [];
+  const push = (list, col) => { o.updateMatrix(); list.push([o.matrix.clone(), col || 0]); };
+  const frm = i => { b.crossVectors(T[i], N[i]); m4.makeBasis(tmp.copy(b).negate(), N[i], T[i]); return m4; }; // right-handed basis: x = left, y = surface up, z = along. Sets b (right) too
+  const local = (i, x, y, z, out) => out.copy(P[i]).addScaledVector(b, x).addScaledVector(N[i], y).addScaledVector(T[i], z); // needs frm(i) first
+  const put = (list, px, basis, sx, sy, sz, col) => { o.position.copy(px); o.quaternion.setFromRotationMatrix(basis); o.scale.set(sx, sy, sz); push(list, col); };
+  const beam = (list, a, c, w, h, upv, col) => { o.position.copy(a).add(c).multiplyScalar(.5); o.up.copy(upv); o.lookAt(c); o.scale.set(w, h, a.distanceTo(c)); push(list, col); }; // box from a to c
+  const rod = (list, a, c, r, col, r2) => { o.position.copy(a).add(c).multiplyScalar(.5); tmp.subVectors(c, a); const l = tmp.length(); o.quaternion.setFromUnitVectors(tkYup, tmp.divideScalar(l)); o.scale.set(r, l, r2 || r); push(list, col); }; // cylinder from a to c
+  const slab = (list, x, y0, y1, z, sx, sz, rotY, col) => { o.position.set(x, (y0 + y1) / 2, z); o.rotation.set(0, rotY || 0, 0); o.scale.set(sx, y1 - y0, sz); push(list, col); }; // world-axis box standing on y0
+  const hring = (list, x, y, z, r, col) => { o.position.set(x, y, z); o.rotation.set(PI / 2, 0, 0); o.scale.set(r, r, r); push(list, col); };
+  /* signs and surface paint: quads into one atlas-mapped, single-sided mesh. Boards face their reader; paint faces the inside of the
+     pipe, so nothing shows through the wall when a closed pipe is seen from outside. */
+  const suv = (t, u, v) => sgu.push((t[0] + t[2] * u) / 1024, 1 - (t[1] + t[3] * (1 - v)) / 1024);
+  const sign = (c, rx, upv, w, h, t, mir) => { // flat board centred on c, read with rx to the right; mir mirrors the image
+    sgc.copy(c); for (const e of [[-1, -1], [1, -1], [-1, 1], [1, -1], [1, 1], [-1, 1]]) { p.copy(sgc).addScaledVector(rx, e[0] * w / 2).addScaledVector(upv, e[1] * h / 2); sgp.push(p.x, p.y, p.z); suv(t, mir ? (1 - e[0]) / 2 : (e[0] + 1) / 2, (e[1] + 1) / 2); }
+  };
+  const decal = (s0, th0, lenS, wid, t, dir, lift) => { // curved decal hugging the surface: reads along dir * T, top of the image towards the ceiling (to the right at th0 = 0)
+    const i = Math.floor(mod(s0, len) / ds) % n, sg = Math.sign(th0) || 1, dth = wid / R[i], nu = Math.max(2, Math.round(lenS / 3)), nv = Math.max(3, Math.round(dth * 8));
+    const pt = (u, v) => { track.toWorld(s0 + (u - .5) * lenS * dir, th0 + sg * (v - .5) * dth, lift || .07, p); sgp.push(p.x, p.y, p.z); suv(t, u, v); };
+    for (let a = 0; a < nu; a++) for (let c = 0; c < nv; c++) { const u0 = a / nu, u1 = (a + 1) / nu, v0 = c / nv, v1 = (c + 1) / nv;
+      if (sg * dir > 0) { pt(u0, v0); pt(u0, v1); pt(u1, v0); pt(u1, v0); pt(u0, v1); pt(u1, v1); } else { pt(u0, v0); pt(u1, v0); pt(u0, v1); pt(u1, v0); pt(u1, v1); pt(u0, v1); } }
+  };
+  const floor = (s0, th0, lenS, wid, t) => { // decal read while driving over it: image top points along the track, image right is track right
+    const i = Math.floor(mod(s0, len) / ds) % n, dth = wid / R[i], nu = Math.max(2, Math.round(dth * 8)), nv = Math.max(2, Math.round(lenS / 5));
+    const pt = (u, v) => { track.toWorld(s0 + (v - .5) * lenS, th0 + (u - .5) * dth, .06, p); sgp.push(p.x, p.y, p.z); suv(t, u, v); };
+    for (let a = 0; a < nu; a++) for (let c = 0; c < nv; c++) { const u0 = a / nu, u1 = (a + 1) / nu, v0 = c / nv, v1 = (c + 1) / nv; pt(u0, v0); pt(u1, v0); pt(u0, v1); pt(u1, v0); pt(u1, v1); pt(u0, v1); }
+  };
+  const paint = t => { for (const e of [0, 1, 2, 2, 1, 3]) { sgp.push(q[e].x, q[e].y, q[e].z); suv(t, .5, .5); } }; // flat colour from a swatch tile. q = [near low th, near high th, far low th, far high th]
+  const stripe = (s0, s1, th0, th1, t, lift) => { // painted rectangle on the surface between two s and two th, cut along s so it follows the track
+    const k = Math.max(1, Math.ceil(Math.abs(s1 - s0) / 6)); for (let a = 0; a < k; a++) { const sa = lerp(s0, s1, a / k), sb = lerp(s0, s1, (a + 1) / k);
+      track.toWorld(sa, th0, lift || .06, q[0]); track.toWorld(sa, th1, lift || .06, q[1]); track.toWorld(sb, th0, lift || .06, q[2]); track.toWorld(sb, th1, lift || .06, q[3]); paint(t); }
+  };
+  const inst = (grp, g, mat, list, pal) => { const m = new T3.InstancedMesh(g, mat, list.length); list.forEach((e, i) => { m.setMatrixAt(i, e[0]); if (pal) m.setColorAt(i, pal[e[1]]); }); m.frustumCulled = false; grp.add(m); return m; };
+  const signMesh = (grp, tex, mult, redraw) => { // the atlas-mapped mesh holding every sign() decal() paint() quad written so far
+    if (!sgp.length) return; tex.encoding = T3.sRGBEncoding;
+    const g = new T3.BufferGeometry(); g.setAttribute('position', new T3.Float32BufferAttribute(sgp, 3)); g.setAttribute('uv', new T3.Float32BufferAttribute(sgu, 2));
+    const m = new T3.Mesh(g, new T3.MeshBasicMaterial({ map: tex, color: new T3.Color(mult, mult, mult), alphaTest: .4, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 })); m.frustumCulled = false; grp.add(m);
+    // the stencil face may not have arrived when the first track is built: redraw once it has
+    if (document.fonts && document.fonts.load) Promise.all([document.fonts.load('66px ' + TK_STENCIL), document.fonts.load('24px ' + TK_MONO)]).then(() => { redraw(tex.image.getContext('2d')); tex.needsUpdate = true; }).catch(() => {});
+    return m;
+  };
+  return { b, p, p2, tmp, o, m4, q, push, frm, local, put, beam, rod, slab, hring, sign, decal, floor, paint, stripe, inst, signMesh };
+}
+function buildWorld(track) { return track.def.world === 'desert' ? tkDesert(track) : tkNight(track); }
+
+function tkNight(track) {
   const grp = new T3.Group(), def = track.def, theme = def.theme || SD.trackDefs[0].theme;
   const { n, P, T, N, K, R, A, len, ds, sect, names } = track, M = 36, rows = n + 1, cols = M + 1;
   const pos = new Float32Array(rows * cols * 3), nor = new Float32Array(rows * cols * 3), uv = new Float32Array(rows * cols * 2), idx = new Uint32Array(n * M * 6);
@@ -735,9 +818,338 @@ SD.on('frame', () => {
   const L = track && track.lamps, R = SD.race; if (!L || !R) return;
   const key = R.demo ? 7 : R.phase === 'count' ? clamp(Math.floor((3.3 - R.t) / .62), 0, 5) : R.time < 4 ? 6 : 7;
   if (key === track.lampKey) return; track.lampKey = key;
-  for (let k = 0; k < L.count; k++) L.setColorAt(k, key === 6 ? tkHOT[0] : key === 7 ? tkHOT[4] : k < key ? tkHOT[2] : tkHOT[5]);
+  for (let k = 0; k < L.count; k++) L.setColorAt(k, key === 6 ? tkHOT[0] : key === 7 ? track.lampIdle || tkHOT[4] : k < key ? tkHOT[2] : track.lampIdle || tkHOT[5]);
   L.instanceColor.needsUpdate = true;
 });
+
+/* ================= desert world: DRY LAKE 27, an abandoned airfield in late afternoon sun =================
+   Daylight needs what the night city could skip: its own surfaces (bleached tarmac, sand, bare aluminium, rusted pipe, hangar slab),
+   a sky dome with a sun disc, sunlit instanced scenery with per-instance colour, and faked shade. The renderer casts no shadows, so:
+   - interiors (hulls, pipeline, hangar) are darkened through vertex colour on the track mesh and lined with unlit boxes,
+   - sunlight entering through hull windows and hangar glazing is drawn as additive shafts and pools of light,
+   - long ground shadows are flat dark quads laid along the sun direction.
+   Nothing here glows except knee-high runway lamps and the lap gate lamps: speed pads are painted on.
+   Publishes track.landmarks (also def.landmarks) and track.clear for the destructible scenery module. */
+const tkSrgb = hex => new T3.Color(hex).convertSRGBToLinear();
+const tkLit = new T3.MeshStandardMaterial({ roughness: .85, metalness: .05 }), tkRock = new T3.MeshStandardMaterial({ roughness: 1, metalness: 0, flatShading: true });
+const tkUnlit = new T3.MeshBasicMaterial(), tkLampOff = new T3.Color(.05, .07, .08), tkZero = new T3.Matrix4().makeScale(0, 0, 0), tkSph = new T3.SphereGeometry(1, 16, 8), tkMesa = new T3.CylinderGeometry(.8, 1, 1, 7), tkRib = new T3.TorusGeometry(1, .022, 5, 44);
+// sunlit palette (instance colours on tkLit and tkRock)
+const tkPAL = ['#b9b3a6', '#b4b9bb', '#e0dccf', '#8a4b2c', '#3d4144', '#d2b382', '#5f8f8a', '#c79a3a', '#a8503c', '#3b4b63', '#1d2c31', '#9aa39f', '#7d6a58', '#8e4c36', '#743f2e', '#a2684a', '#8c9296', '#cfc2a0', '#1c1c1c', '#e07a2a'].map(tkSrgb);
+const P_CONC = 0, P_ALU = 1, P_WHITE = 2, P_RUST = 3, P_STEEL = 4, P_SAND = 5, P_GLASS = 10, P_WALL = 11, P_ROOF = 12, P_GALV = 16, P_CREAM = 17, P_TYRE = 18, P_SOCK = 19;
+// unlit palette: things the sun must not reach. 0 lining, 1 truss, 2 hull rib, 3 deep shade
+const tkUPAL = ['#3a3835', '#5d5b56', '#4a5052', '#211f1d'].map(tkSrgb);
+// lamps and glazing: 0 runway white, 1 threshold green, 2 end red, 3 taxiway blue, 4 daylight through glass, 5 amber
+const tkLAMP = [new T3.Color(1.9, 1.75, 1.35), new T3.Color(.25, 2.1, .5), new T3.Color(2.5, .3, .2), new T3.Color(.3, .7, 2.6), new T3.Color(1.7, 1.55, 1.25), new T3.Color(2.2, 1.3, .3)];
+
+const tkNoise = (g, w, h, n, cols, a, s) => { for (let i = 0; i < n; i++) { g.fillStyle = `rgba(${cols[(tkRnd() * cols.length) | 0]},${tkRnd() * a})`; g.fillRect(tkRnd() * w, tkRnd() * h, 1 + tkRnd() * s, 1 + tkRnd() * s); } };
+const tkCrack = (g, w, h, n, col, lw) => { g.strokeStyle = col; g.lineWidth = lw; for (let i = 0; i < n; i++) { let x = tkRnd() * w, y = tkRnd() * h, a = tkRnd() * 6.3; g.beginPath(); g.moveTo(x, y); for (let k = 0; k < 14; k++) { a += (tkRnd() - .5) * 1.3; x += Math.cos(a) * 16; y += Math.sin(a) * 16; g.lineTo(x, y); } g.stroke(); } };
+// the desert keeps its own random stream and builds its textures on first use, so loading it never shifts what the night tracks draw from rnd()
+let tkSeed = 2727; const tkRnd = () => (tkSeed = (tkSeed * 16807) % 2147483647) / 2147483647;
+const TK_WIN = 1.9, tkHullHoles = (g, w, h) => { g.globalCompositeOperation = 'destination-out'; g.fillStyle = '#000'; for (const sg of [-1, 1]) { g.beginPath(); g.ellipse(w * (.5 + sg * TK_WIN / (2 * PI)), h * .25, 19, 42, 0, 0, 6.3); g.fill(); } g.globalCompositeOperation = 'source-over'; };
+let tkTarmac, tkSandTex, tkLake, tkSlab, tkPipeTex, tkAluTex, tkSkinTex, tkSkyTex, tkHaloTex;
+function tkDesertTextures() { if (tkTarmac) return;
+  // sun-bleached tarmac: one tile is 16 m square
+  tkTarmac = canvasTex(512, 512, (g, w, h) => {
+    g.fillStyle = '#757169'; g.fillRect(0, 0, w, h); tkNoise(g, w, h, 14000, ['30,28,26', '168,162,150'], .2, 2);
+    for (let i = 0; i < 10; i++) { g.fillStyle = `rgba(60,58,54,${.08 + tkRnd() * .12})`; g.fillRect(tkRnd() * w, tkRnd() * h, 40 + tkRnd() * 140, 30 + tkRnd() * 110); } // old repairs
+    tkCrack(g, w, h, 16, 'rgba(34,32,30,.55)', 1.6);
+    for (let i = 0; i < 14; i++) { const x = tkRnd() * w; g.fillStyle = `rgba(30,28,26,${.04 + tkRnd() * .07})`; g.fillRect(x, 0, 4 + tkRnd() * 9, h); } // rubber and oil streaks
+    g.fillStyle = 'rgba(40,38,34,.35)'; g.fillRect(0, 0, w, 2); g.fillRect(0, 0, 2, h); g.fillRect(0, 255, w, 2);
+  });
+  // rippled sand: one tile is 14 m square
+  tkSandTex = canvasTex(512, 512, (g, w, h) => {
+    g.fillStyle = '#b8976a'; g.fillRect(0, 0, w, h); tkNoise(g, w, h, 14000, ['96,70,40', '236,212,168'], .16, 2);
+    for (let y = 0; y < h; y += 9) { g.strokeStyle = `rgba(${y % 18 ? '120,90,52' : '246,224,180'},.26)`; g.lineWidth = 2; g.beginPath(); for (let x = 0; x <= w; x += 16) g.lineTo(x, y + Math.sin(x / w * 6.283 * 3 + y * .05) * 4); g.stroke(); }
+  });
+  // dry lake bed: one tile is 70 m square
+  tkLake = canvasTex(512, 512, (g, w, h) => {
+    g.fillStyle = '#cdb489'; g.fillRect(0, 0, w, h); tkNoise(g, w, h, 9000, ['140,108,70', '246,228,190'], .12, 3);
+    for (let i = 0; i < 12; i++) { g.fillStyle = `rgba(${tkRnd() < .5 ? '170,140,96' : '236,216,176'},${.08 + tkRnd() * .1})`; g.beginPath(); g.ellipse(tkRnd() * w, tkRnd() * h, 30 + tkRnd() * 90, 20 + tkRnd() * 60, tkRnd() * 3, 0, 6.3); g.fill(); }
+    tkCrack(g, w, h, 70, 'rgba(104,80,50,.5)', 1.2);
+  });
+  // hangar slab: one tile is 12 m square
+  tkSlab = canvasTex(256, 256, (g, w, h) => {
+    g.fillStyle = '#a9a59b'; g.fillRect(0, 0, w, h); tkNoise(g, w, h, 4000, ['60,58,54', '220,216,206'], .1, 2);
+    for (let i = 0; i < 7; i++) { g.fillStyle = `rgba(40,36,30,${.1 + tkRnd() * .15})`; g.beginPath(); g.ellipse(tkRnd() * w, tkRnd() * h, 6 + tkRnd() * 22, 5 + tkRnd() * 14, tkRnd() * 3, 0, 6.3); g.fill(); } // oil
+    g.fillStyle = 'rgba(50,48,44,.6)'; g.fillRect(0, 0, w, 2); g.fillRect(0, 0, 2, h); g.fillRect(0, 127, w, 1); g.fillRect(127, 0, 1, h);
+  });
+  // rusted pipe: four tiles around, 10 m along
+  tkPipeTex = canvasTex(256, 256, (g, w, h) => {
+    g.fillStyle = '#8b5536'; g.fillRect(0, 0, w, h); tkNoise(g, w, h, 6000, ['60,30,16', '196,130,86'], .16, 3);
+    for (let i = 0; i < 30; i++) { const x = tkRnd() * w; g.fillStyle = `rgba(52,26,14,${.08 + tkRnd() * .14})`; g.fillRect(x, tkRnd() * h, 2 + tkRnd() * 5, 30 + tkRnd() * 120); }
+    g.fillStyle = 'rgba(40,22,14,.7)'; g.fillRect(0, 0, w, 5); g.fillStyle = 'rgba(214,160,116,.5)'; g.fillRect(0, 5, w, 2); // weld seam
+    for (let x = 8; x < w; x += 32) { g.fillStyle = 'rgba(36,20,12,.8)'; g.fillRect(x, 10, 5, 5); }
+  });
+  // cargo hull, one tile right round the hull by 5 m along. Window holes are cut (alpha 0) at th = +-TK_WIN, one per tile, in both skins.
+  tkAluTex = canvasTex(1024, 256, (g, w, h) => { // inside: bare aluminium, frames every 2.5 m, stringers, primer patches
+    g.fillStyle = '#7d8588'; g.fillRect(0, 0, w, h); tkNoise(g, w, h, 9000, ['40,46,48', '204,212,214'], .1, 3);
+    for (let i = 0; i < 12; i++) { g.fillStyle = `rgba(${tkRnd() < .4 ? '118,132,84' : '96,104,108'},${.14 + tkRnd() * .2})`; g.fillRect(((tkRnd() * 40) | 0) * w / 40, ((tkRnd() * 2) | 0) * 128 + 8, w / 40 * (1 + ((tkRnd() * 3) | 0)), 112); }
+    for (let k = 0; k < 40; k++) { const x = k * w / 40; g.fillStyle = 'rgba(30,34,36,.55)'; g.fillRect(x, 0, 3, h); g.fillStyle = 'rgba(226,232,234,.4)'; g.fillRect(x + 3, 0, 2, h); } // stringers
+    for (const y of [0, 128]) { g.fillStyle = 'rgba(22,26,28,.8)'; g.fillRect(0, y, w, 12); g.fillStyle = 'rgba(232,238,240,.5)'; g.fillRect(0, y + 12, w, 3); for (let x = 10; x < w; x += 25.6) { g.fillStyle = 'rgba(12,14,16,.7)'; g.fillRect(x, y + 3, 4, 4); } } // frames
+    g.fillStyle = 'rgba(30,30,28,.28)'; g.fillRect(w * .5 - 70, 0, 140, h); // scuffed belly where the deck was
+    for (const sg of [-1, 1]) { g.strokeStyle = 'rgba(20,24,26,.8)'; g.lineWidth = 6; g.beginPath(); g.ellipse(w * (.5 + sg * TK_WIN / (2 * PI)), h * .25, 24, 47, 0, 0, 6.3); g.stroke(); }
+    tkHullHoles(g, w, h);
+  });
+  tkSkinTex = canvasTex(1024, 256, (g, w, h) => { // outside: chalky white paint, a faded cheatline under the windows, grimy belly
+    g.fillStyle = '#d8d4c8'; g.fillRect(0, 0, w, h); tkNoise(g, w, h, 8000, ['120,112,98', '255,252,244'], .1, 3);
+    for (const sg of [-1, 1]) { const x = w * (.5 + sg * 1.5 / (2 * PI)); g.fillStyle = 'rgba(150,74,52,.75)'; g.fillRect(x - 13, 0, 26, h); g.fillStyle = 'rgba(70,92,112,.6)'; g.fillRect(x - sg * 22 - 5, 0, 10, h); }
+    const gr = g.createLinearGradient(w * .32, 0, w * .68, 0); gr.addColorStop(0, 'rgba(96,88,76,0)'); gr.addColorStop(.5, 'rgba(96,88,76,.6)'); gr.addColorStop(1, 'rgba(96,88,76,0)'); g.fillStyle = gr; g.fillRect(w * .32, 0, w * .36, h);
+    for (let i = 0; i < 40; i++) { const x = tkRnd() * w; g.fillStyle = `rgba(110,84,60,${.05 + tkRnd() * .1})`; g.fillRect(x, tkRnd() * h, 3 + tkRnd() * 8, 40 + tkRnd() * 160); } // streaks
+    g.fillStyle = 'rgba(70,70,66,.5)'; for (let k = 0; k < 20; k++) g.fillRect(k * w / 20, 0, 2, h); g.fillRect(0, 0, w, 2); g.fillRect(0, 128, w, 2);
+    tkHullHoles(g, w, h);
+  });
+  // sky: zenith at the top, horizon across the middle, the sun glow painted at u = .5 (the dome is turned to face the sun)
+  tkSkyTex = canvasTex(512, 256, (g, w, h) => {
+    const el = Math.asin(TK_SUN[1] / Math.hypot(TK_SUN[0], TK_SUN[1], TK_SUN[2])), sy = h / 2 - el / (PI / 2) * h / 2;
+    let gr = g.createLinearGradient(0, 0, 0, h); gr.addColorStop(0, '#1d4a8f'); gr.addColorStop(.25, '#3f76bb'); gr.addColorStop(.4, '#86aed2'); gr.addColorStop(.47, '#d9cdb0'); gr.addColorStop(.5, '#d8bc8e'); gr.addColorStop(1, '#d8bc8e');
+    g.fillStyle = gr; g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 9; i++) { g.fillStyle = `rgba(255,244,226,${.05 + tkRnd() * .08})`; g.beginPath(); g.ellipse(tkRnd() * w, 60 + tkRnd() * 50, 40 + tkRnd() * 90, 3 + tkRnd() * 5, 0, 0, 6.3); g.fill(); } // thin high cloud
+    for (const [r, c] of [[150, 'rgba(255,214,150,.42)'], [60, 'rgba(255,236,196,.75)']]) { gr = g.createRadialGradient(w / 2, sy, 0, w / 2, sy, r); gr.addColorStop(0, c); gr.addColorStop(1, 'rgba(255,220,160,0)'); g.fillStyle = gr; g.save(); g.beginPath(); g.rect(0, 0, w, h / 2 + 2); g.clip(); g.fillRect(0, 0, w, h); g.restore(); }
+  });
+  tkSkyTex.wrapT = T3.ClampToEdgeWrapping;
+  tkHaloTex = canvasTex(128, 128, (g, w, h) => { const gr = g.createRadialGradient(64, 64, 2, 64, 64, 64); gr.addColorStop(0, '#fff'); gr.addColorStop(.12, '#b9b9b9'); gr.addColorStop(.4, '#3a3a3a'); gr.addColorStop(1, '#000'); g.fillStyle = gr; g.fillRect(0, 0, w, h); });
+  for (const t of [tkTarmac, tkSandTex, tkLake, tkSlab, tkPipeTex, tkAluTex, tkSkinTex, tkSkyTex]) t.encoding = T3.sRGBEncoding;
+}
+const tkSurf = (map, o) => new T3.MeshStandardMaterial(Object.assign({ map, vertexColors: true, roughness: 1, metalness: 0, side: T3.DoubleSide }, o));
+const tkMatte = map => new T3.MeshLambertMaterial({ map, vertexColors: true, side: T3.DoubleSide }); // no sheen at all: a low sun on a standard material whites out tarmac and sand at grazing angles
+const tkLightMat = new T3.MeshBasicMaterial({ vertexColors: true, transparent: true, blending: T3.AdditiveBlending, depthWrite: false, side: T3.DoubleSide, fog: false });
+const tkShadowMat = new T3.MeshBasicMaterial({ color: 0x0b0906, transparent: true, opacity: .6, depthWrite: false, side: T3.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+const TKD_NUM = [448, 760, 320, 256], TKD_PAD = [784, 768, 224, 240];
+function tkDrawDesertAtlas(g, track) { // same tile layout as the night atlas: board, section tiles, chevrons, swatches (paint white, taxi yellow, black), plus the runway number
+  const def = track.def; g.clearRect(0, 0, 1024, 1024); g.textBaseline = 'middle'; g.textAlign = 'center';
+  g.fillStyle = '#d8d2c2'; g.fillRect(0, 0, 1024, 200); tkNoise(g, 1024, 200, 2500, ['120,104,80', '255,250,236'], .12, 4);
+  g.strokeStyle = '#2a2824'; g.lineWidth = 8; g.strokeRect(10, 10, 1004, 180); g.fillStyle = '#2a2824'; g.font = '400 108px ' + TK_STENCIL; g.fillText(def.name, 512, 84, 900);
+  g.font = '25px ' + TK_MONO; g.fillStyle = '#7a3a26'; g.fillText('AIRFIELD CLOSED · LAP GATE · ' + (track.len / 1000).toFixed(2) + ' KM', 512, 160, 900);
+  track.names.forEach((nm, k) => { const t = tkSectTile(k); g.fillStyle = '#16150f'; g.fillRect(t[0], t[1], 512, 128); g.strokeStyle = '#e8b62c'; g.lineWidth = 5; g.strokeRect(t[0] + 6, t[1] + 6, 500, 116);
+    g.fillStyle = '#e8b62c'; g.font = '400 60px ' + TK_STENCIL; g.fillText(nm[0], t[0] + 256, t[1] + 50, 470); g.fillStyle = '#d8d2c2'; g.font = '22px ' + TK_MONO; g.fillText((nm[1] || '').toUpperCase(), t[0] + 256, t[1] + 100, 470); });
+  g.fillStyle = '#e8b62c'; g.fillRect(0, 768, 384, 128); g.fillStyle = '#16150f'; for (let k = 0; k < 3; k++) { const x = 14 + k * 124, y = 768; g.beginPath(); g.moveTo(x, y + 8); g.lineTo(x + 44, y + 8); g.lineTo(x + 100, y + 64); g.lineTo(x + 44, y + 120); g.lineTo(x, y + 120); g.lineTo(x + 56, y + 64); g.fill(); }
+  ['#dedacd', '#d9a92a', '#191816'].forEach((c, k) => { g.fillStyle = c; g.fillRect(k * 80, 920, 64, 64); });
+  g.fillStyle = '#dedacd'; g.font = '700 250px "Saira Condensed", Impact, sans-serif'; g.fillText('27', TKD_NUM[0] + 160, TKD_NUM[1] + 136, 300);
+  g.fillStyle = '#d9a92a'; g.fillRect(TKD_PAD[0], TKD_PAD[1], 10, 240); g.fillRect(TKD_PAD[0] + 214, TKD_PAD[1], 10, 240); // speed pad: taxi-yellow arrows between two edge lines, pointing along the track
+  for (const y of [8, 126]) { const x = TKD_PAD[0], t = TKD_PAD[1] + y; g.beginPath(); g.moveTo(x + 112, t); g.lineTo(x + 196, t + 76); g.lineTo(x + 196, t + 106); g.lineTo(x + 112, t + 34); g.lineTo(x + 28, t + 106); g.lineTo(x + 28, t + 76); g.fill(); }
+  g.globalCompositeOperation = 'destination-out'; for (let i = 0; i < 900; i++) { const t = i < 500 ? TKD_NUM : TKD_PAD; g.fillStyle = `rgba(0,0,0,${tkRnd()})`; g.fillRect(t[0] + tkRnd() * t[2], t[1] + tkRnd() * t[3], 2 + tkRnd() * 9, 2 + tkRnd() * 5); } g.globalCompositeOperation = 'source-over'; // worn paint
+}
+
+function tkDesert(track) {
+  tkDesertTextures(); const grp = new T3.Group(), def = track.def, kit = tkKit(track), G0 = track.water;
+  const { b, p, p2, tmp, o, m4, q, push, frm, local, put, beam, rod, slab, sign, decal, stripe } = kit;
+  const { n, P, T, N, K, R, A, len, ds, sect, names, kind } = track, KT = def.kinds, K_PIPE = KT.indexOf('pipe'), K_FLOOR = KT.indexOf('floor'), K_ALU = KT.indexOf('alu'), K_SAND = KT.indexOf('sand');
+  const sun = V(TK_SUN[0], TK_SUN[1], TK_SUN[2]).normalize(), ray = sun.clone().negate(), shX = -sun.x / sun.y, shZ = -sun.z / sun.y; // a point h up throws its shadow (shX, shZ) * h away
+  const closed = i => A[mod(i, n)] > 3.1, open = i => A[mod(i, n)] < 2.6, sAt = i => i * ds;
+  const runs = (test, minLen) => { const out = []; let i0 = -1; for (let i = 0; i <= n; i++) { const t = i < n && test(i); if (t && i0 < 0) i0 = i; if (!t && i0 >= 0) { if (i - i0 >= minLen) out.push([i0, i - 1]); i0 = -1; } } return out; }; // [first, last] sample runs. No run on this circuit crosses the start line
+  const hulls = runs(i => kind[i] === K_ALU && closed(i), 8), sheds = runs(i => kind[i] === K_FLOOR, 8), pipes = runs(i => kind[i] === K_PIPE && closed(i), 8);
+  const marks = track.landmarks = def.landmarks = [], noBuild = new Uint8Array(n);
+  // a landmark: what the destruct module may bring down. from = tick() taken before its parts were written, so the parts can be hidden when it falls
+  const mark = (kindName, pos, h, from) => { let bi = 0, bd = 1e18; for (let i = 0; i < n; i++) { const d = pos.distanceToSquared(P[i]); if (d < bd) { bd = d; bi = i; } } marks.push({ kind: kindName, pos: pos.clone(), s: sAt(bi), h, up: true, from, to: tick() }); };
+
+  /* ---- sky dome and sun disc: re-centred on each view's camera (see the 'view' handler below) ---- */
+  const sky = track.sky = new T3.Group(), dome = new T3.Mesh(new T3.SphereGeometry(2100, 32, 16), new T3.MeshBasicMaterial({ map: tkSkyTex, side: T3.BackSide, fog: false, depthWrite: false }));
+  dome.rotation.y = Math.atan2(-sun.z, sun.x); dome.renderOrder = -2; dome.frustumCulled = false; sky.add(dome);
+  const disc = new T3.Mesh(new T3.CircleGeometry(34, 24), new T3.MeshBasicMaterial({ color: new T3.Color(9, 6.6, 3.6), fog: false, depthWrite: false })); disc.position.copy(sun).multiplyScalar(2000); disc.lookAt(0, 0, 0); disc.renderOrder = -1; disc.frustumCulled = false; sky.add(disc);
+  const halo = new T3.Mesh(new T3.PlaneGeometry(520, 520), new T3.MeshBasicMaterial({ map: tkHaloTex, color: new T3.Color(1.5, 1.05, .55), transparent: true, blending: T3.AdditiveBlending, fog: false, depthWrite: false })); halo.position.copy(sun).multiplyScalar(1990); halo.lookAt(0, 0, 0); halo.renderOrder = -1; halo.frustumCulled = false; sky.add(halo);
+  grp.add(sky);
+
+  /* ---- track surface: one mesh, one material per surface kind, vertex colour carries the shade inside hulls, pipe and hangar ---- */
+  const shedShade = i => { let d = 1e9; for (const r of sheds) if (i >= r[0] && i <= r[1]) d = Math.min(i - r[0], r[1] - i) * ds; return d > 1e8 ? 1 : lerp(1, .36, clamp(d / 24, 0, 1)); };
+  const shade = i => kind[i] === K_FLOOR ? shedShade(i) : kind[i] === K_ALU || kind[i] === K_PIPE ? lerp(1, .36, clamp((A[i] - 2.2) / .9, 0, 1)) : 1;
+  track.shade = Float32Array.from({ length: n }, (_, i) => shade(i)); // 1 in the open, down to .36 under a roof: for anything that wants to dim itself indoors
+  const uvOf = (i, th, r, out) => { const k = kind[i], s = r * ds; if (k === K_ALU) out.set(th / (2 * PI) + .5, s / 5); else if (k === K_PIPE) out.set(th / (2 * PI) * 4, s / 10); else { const w = k === K_FLOOR ? 12 : k === K_SAND ? 14 : 16; out.set(th * R[i] / w + .5, s / w); } return out; };
+  const M = 40, rows = n + 1, cols = M + 1, uv2 = new T3.Vector2();
+  { const pos = new Float32Array(rows * cols * 3), nor = new Float32Array(rows * cols * 3), uv = new Float32Array(rows * cols * 2), col = new Float32Array(rows * cols * 3), byKind = KT.map(() => []);
+    for (let r = 0; r < rows; r++) { const i = r % n, sh = shade(i); b.crossVectors(T[i], N[i]);
+      for (let j = 0; j <= M; j++) { const th = -A[i] + 2 * A[i] * j / M, c = Math.cos(th), s = Math.sin(th), k = r * cols + j;
+        track.surf(i, th, 0, p); pos.set([p.x, p.y, p.z], k * 3); nor.set([c * N[i].x - s * b.x, c * N[i].y - s * b.y, c * N[i].z - s * b.z], k * 3); uvOf(i, th, r, uv2); uv.set([uv2.x, uv2.y], k * 2); col.set([sh, sh, sh], k * 3); } }
+    for (let r = 0; r < n; r++) for (let j = 0; j < M; j++) { const a = r * cols + j, c = a + cols; byKind[kind[r]].push(a, a + 1, c, a + 1, c + 1, c); } // wound to face into the channel
+    const geo = new T3.BufferGeometry(), idx = []; byKind.forEach((l, k) => { geo.addGroup(idx.length, l.length, k); for (const v of l) idx.push(v); });
+    geo.setAttribute('position', new T3.BufferAttribute(pos, 3)); geo.setAttribute('normal', new T3.BufferAttribute(nor, 3)); geo.setAttribute('uv', new T3.BufferAttribute(uv, 2)); geo.setAttribute('color', new T3.BufferAttribute(col, 3)); geo.setIndex(idx);
+    const mats = { tarmac: tkMatte(tkTarmac), pipe: tkSurf(tkPipeTex, { roughness: .8 }), floor: tkMatte(tkSlab), alu: tkSurf(tkAluTex, { alphaTest: .5, roughness: .55, metalness: .35 }), sand: tkMatte(tkSandTex) };
+    grp.add(new T3.Mesh(geo, KT.map(k => mats[k]))); }
+  { // outer skins for the hulls and the pipeline, a hand's width outside the running surface, so the outside takes full sun
+    const pos = [], nor = [], uv = [], idx = [[], []]; let base = 0;
+    for (let r = 0; r < n; r++) { const k = kind[r]; if (k !== K_ALU && k !== K_PIPE) continue;
+      for (let e = 0; e < 2; e++) { const i = (r + e) % n; b.crossVectors(T[i], N[i]); for (let j = 0; j <= M; j++) { const th = -A[i] + 2 * A[i] * j / M, c = Math.cos(th), s = Math.sin(th); track.surf(i, th, -.3, p); pos.push(p.x, p.y, p.z); nor.push(s * b.x - c * N[i].x, s * b.y - c * N[i].y, s * b.z - c * N[i].z); uvOf(r, th, r + e, uv2); uv.push(uv2.x, uv2.y); } }
+      for (let j = 0; j < M; j++) { const a = base + j, c = a + cols; idx[k === K_ALU ? 0 : 1].push(a, c, a + 1, a + 1, c, c + 1); } base += 2 * cols; }
+    const geo = new T3.BufferGeometry(), all = []; idx.forEach((l, k) => { geo.addGroup(all.length, l.length, k); for (const v of l) all.push(v); });
+    geo.setAttribute('position', new T3.Float32BufferAttribute(pos, 3)); geo.setAttribute('normal', new T3.Float32BufferAttribute(nor, 3)); geo.setAttribute('uv', new T3.Float32BufferAttribute(uv, 2)); geo.setIndex(all);
+    grp.add(new T3.Mesh(geo, [new T3.MeshStandardMaterial({ map: tkSkinTex, alphaTest: .5, roughness: .7, metalness: .1 }), new T3.MeshStandardMaterial({ map: tkPipeTex, roughness: .85, metalness: .2 })])); }
+
+  /* ---- ground, and banks of sand (concrete in the hangar) from each lip of open channel down to it ---- */
+  const lake = tkLake.clone(); lake.needsUpdate = true; lake.repeat.set(110, 110);
+  const ground = new T3.Mesh(new T3.PlaneGeometry(7700, 7700), new T3.MeshLambertMaterial({ map: lake })); ground.rotation.x = -PI / 2; ground.position.set(90, G0, 171); grp.add(ground);
+  const bankW = new Float32Array(n * 2); // how far each bank reaches out from the lip, per side
+  { const pos = [], uv = [], col = [], toe = [V(), V(), V(), V()], lip = [V(), V(), V(), V()], cS = new T3.Color(1, 1, 1), cF = tkSrgb('#b1ada3');
+    const edge = (i, sg, lp, tp) => { track.surf(i, sg * A[i], 0, lp); b.crossVectors(T[i], N[i]); tmp.set(b.x, 0, b.z).normalize(); const h = Math.max(0, lp.y - G0), w = h * (kind[i] === K_FLOOR ? .35 : 2.4) + .6; bankW[i * 2 + (sg > 0 ? 1 : 0)] = w; tp.copy(lp).addScaledVector(tmp, sg * w); tp.y = G0 - .05; };
+    for (let i = 0; i < n; i++) { const j = (i + 1) % n; if (A[i] > 1.45 || A[j] > 1.45) continue; // past that the lips curl over and there is nothing for sand to lie against
+      for (const sg of [-1, 1]) { edge(i, sg, lip[0], toe[0]); edge(j, sg, lip[1], toe[1]); const c = kind[i] === K_FLOOR ? cF : cS, sh = kind[i] === K_FLOOR ? shedShade(i) : 1;
+        for (const v of sg > 0 ? [lip[0], toe[0], lip[1], lip[1], toe[0], toe[1]] : [lip[0], lip[1], toe[0], lip[1], toe[1], toe[0]]) { pos.push(v.x, v.y, v.z); uv.push(v.x / 14, v.z / 14); col.push(c.r * sh, c.g * sh, c.b * sh); } } }
+    const geo = new T3.BufferGeometry(); geo.setAttribute('position', new T3.Float32BufferAttribute(pos, 3)); geo.setAttribute('uv', new T3.Float32BufferAttribute(uv, 2)); geo.setAttribute('color', new T3.Float32BufferAttribute(col, 3)); geo.computeVertexNormals();
+    grp.add(new T3.Mesh(geo, tkMatte(tkSandTex))); }
+
+  /* ---- instance lists, light shafts, ground shadows ---- */
+  const bx = [], cyl = [], sph = [], dark = [], rib = [], ribL = [], lampL = [], lamps = [], mesa = [], lp = [], lc = [], sp = [], ux = V(), va = V(), vb = V(), vc = V(), vd = V();
+  const lists = [bx, cyl, sph, dark, rib, ribL, lampL], tick = () => lists.map(l => l.length).concat(sp.length);
+  const glow = (a, c, d, e, i0, i1) => { for (const [v, k] of [[a, i0], [c, i0], [d, i1], [d, i1], [c, i0], [e, i1]]) { lp.push(v.x, v.y, v.z); lc.push(k, k * .8, k * .5); } }; // additive quad a c / d e, brightness i0 at a c and i1 at d e
+  const shadow = (ax, az, cx, cz, h0, h1) => { const y = G0 + .05; for (const v of [[ax + shX * h0, az + shZ * h0], [cx + shX * h0, cz + shZ * h0], [ax + shX * h1, az + shZ * h1], [ax + shX * h1, az + shZ * h1], [cx + shX * h0, cz + shZ * h0], [cx + shX * h1, cz + shZ * h1]]) sp.push(v[0], y, v[1]); }; // shadow of the edge a..c lifted from h0 to h1
+  const shadowOf = (x, z, w, h) => { const l = Math.hypot(shX, shZ), px = -shZ / l * w / 2, pz = shX / l * w / 2; shadow(x - px, z - pz, x + px, z + pz, 0, h); }; // an upright thing w wide and h tall standing at x, z
+  const shSeg = (ax, az, ah, cx, cz, ch, w) => { const l = Math.hypot(shX, shZ), px = -shZ / l * w, pz = shX / l * w, y = G0 + .05, x0 = ax + shX * ah, z0 = az + shZ * ah, x1 = cx + shX * ch, z1 = cz + shZ * ch; for (const v of [[x0 - px, z0 - pz], [x0 + px, z0 + pz], [x1 - px, z1 - pz], [x1 - px, z1 - pz], [x0 + px, z0 + pz], [x1 + px, z1 + pz]]) sp.push(v[0], y, v[1]); }; // shadow of a bar 2w thick from a (ah up) to c (ch up)
+
+  /* ---- paint: runway markings, taxi lines ---- */
+  const WH = TK_SW[0], YE = TK_SW[1], rw = runs(i => R[i] > 70, 20), lat = (i, m) => m / R[i]; // runway samples: the wide flat ones
+  { const r0 = R[0], a0 = A[0], e = a0 - 1.4 / r0, sBack = -(n - rw[rw.length - 1][0]) * ds + 30, sEnd = rw[0][1] * ds - 20;
+    stripe(sBack, sEnd, e - .9 / r0, e, WH); stripe(sBack, sEnd, -e, -e + .9 / r0, WH); // edge lines
+    stripe(-.7, .7, -e, e, WH); // start line
+    for (let k = 0; k < 8; k++) for (const sg of [-1, 1]) { const m = sg * (1.6 + k * 3); stripe(9, 39, (m - .9) / r0, (m + .9) / r0, WH); } // threshold bars
+    kit.floor(64, 0, 26, 21, TKD_NUM);
+    for (let s = 100; s < sEnd - 30; s += 50) stripe(s, s + 30, -.45 / r0, .45 / r0, WH); for (let s = sBack + 10; s < -75; s += 50) stripe(s, s + 30, -.45 / r0, .45 / r0, WH); // centreline
+    for (const s of [150, 300]) for (let k = 0; k < 3; k++) for (const sg of [-1, 1]) { const m = sg * (8.5 + k * 2.6); stripe(s, s + 22, (m - .8) / r0, (m + .8) / r0, WH); } // touchdown zone
+    for (const sg of [-1, 1]) stripe(385, 430, (sg * 9 - 3) / r0, (sg * 9 + 3) / r0, WH); // aiming point
+  }
+  for (let i = 0; i < n; i++) { const j = (i + 1) % n, k = kind[i]; if (R[i] > 70 || R[j] > 70 || k === K_SAND || k === K_ALU || k === K_PIPE || closed(i) || closed(j)) continue; // taxi centreline, and two guide lines on the hangar slab
+    for (const m of k === K_FLOOR ? [-6, 6] : [0]) { track.surf(i, lat(i, m - .2), .06, q[0]); track.surf(i, lat(i, m + .2), .06, q[1]); track.surf(j, lat(j, m - .2), .06, q[2]); track.surf(j, lat(j, m + .2), .06, q[3]); kit.paint(YE); } }
+
+  /* ---- edge lamps: white down the runway, green bar at the threshold, red at the far end, blue on taxiway and bend ---- */
+  for (let i = 3; i < n; i += 12) { if (!open(i) || kind[i] === K_SAND || kind[i] === K_FLOOR) continue; frm(i);
+    for (const sg of [-1, 1]) { track.surf(i, sg * A[i], 0, p).addScaledVector(N[i], .45).addScaledVector(b, sg * .5); put(lampL, p, m4, .5, .34, .5, R[i] > 70 ? 0 : 3); put(bx, p.addScaledVector(N[i], -.3), m4, .16, .5, .16, P_STEEL); } }
+  for (const [s, c] of [[4, 1], [rw[0][1] * ds - 8, 2]]) for (let k = -7; k <= 7; k++) { if (!k) continue; track.toWorld(s, k * 3.4 / R[0], .22, p); frm(0); put(lampL, p, m4, .6, .3, .6, c); }
+
+  /* ---- lap gate: a galvanised truss over the threshold with a sun-bleached board ---- */
+  const lipH = i => R[i] * (1 - Math.cos(A[i])), lipX = i => R[i] * Math.sin(A[i]);
+  { frm(0); const gx = lipX(0) + 1.3, gh = lipH(0) + 12.5;
+    for (const sg of [-1, 1]) { local(0, sg * gx, lipH(0) - 3, 0, p); local(0, sg * gx, gh, 0, p2); beam(bx, p, p2, 1.1, 1.1, T[0], P_GALV); for (const dz of [-3, 3]) { local(0, sg * gx, lipH(0) - 3, dz, va); local(0, sg * gx, lipH(0) + 5, 0, vb); beam(bx, va, vb, .4, .4, T[0], P_GALV); } }
+    for (const dy of [0, -4.6]) { local(0, -gx - .6, gh + dy, 0, p); local(0, gx + .6, gh + dy, 0, p2); beam(bx, p, p2, .7, .7, N[0], P_GALV); }
+    for (let k = -8; k < 8; k++) { local(0, k * gx / 8, gh - 4.6, 0, p); local(0, (k + 1) * gx / 8, gh, 0, p2); beam(bx, p, p2, .22, .22, T[0], P_GALV); local(0, (k + 1) * gx / 8, gh - 4.6, 0, p); beam(bx, p, p2, .22, .22, T[0], P_GALV); }
+    local(0, 0, gh - 2.3, 0, p); put(bx, p, m4, 21, 4.3, .5, P_STEEL);
+    for (const sg of [-1, 1]) { local(0, 0, gh - 2.3, sg * .3, p); sign(p, ux.copy(b).multiplyScalar(-sg), N[0], 20.4, 20.4 * 200 / 1024, TK_BANNER); }
+    for (let k = -2; k <= 2; k++) { local(0, k * 3.4, gh - 5.6, -.2, p); put(lamps, p, m4, 1.5, 1.1, .5); local(0, k * 3.4, gh - 5, -.2, p); put(bx, p, m4, 1.9, .2, .9, P_STEEL); }
+    for (const sg of [-1, 1]) { local(0, sg * gx, 0, 0, va); shadowOf(va.x, va.z, 1.2, gh + P[0].y - G0); } }
+
+  /* ---- section boards: an airfield sign on posts just outside the left lip, or a painted panel on the wall of closed pipe ---- */
+  names.forEach((nm, k) => { const i = nm.i; if (!k || i === undefined) return; const j = (i + 6) % n;
+    if (open(j)) { frm(j); track.surf(j, -A[j], 0, p).addScaledVector(N[j], 3.4).addScaledVector(b, -1.6); put(bx, p, m4, 9.4, 2.6, .3, P_STEEL); sign(va.copy(p).addScaledVector(T[j], -.18), b, N[j], 9, 2.25, tkSectTile(k));
+      for (const dx of [-3.5, 3.5]) put(bx, va.copy(p).addScaledVector(b, dx).addScaledVector(N[j], -2.6), m4, .25, 3, .25, P_GALV); }
+    else for (const sg of [-1, 1]) decal(j * ds + 26, sg * 1.2, 22, 5.5, tkSectTile(k), -sg); });
+  /* ---- chevron boards on the outside of the two bends ---- */
+  for (let i = 8; i < n; i += 16) { frm(i); const kb = K[i].dot(b); if (Math.abs(kb) < 1 / 320 || !open(i)) continue; const sg = kb > 0 ? -1 : 1;
+    track.surf(i, sg * A[i], 0, p).addScaledVector(N[i], 2.4).addScaledVector(b, sg * 1.1); put(bx, p, m4, 5.6, 2.2, .25, P_STEEL); put(bx, va.copy(p).addScaledVector(N[i], -1.7), m4, .25, 1.6, .25, P_GALV); sign(p.addScaledVector(T[i], -.16), b, N[i], 5.2, 1.75, TK_CHEV, sg > 0); }
+
+  /* ---- cargo hulls: frames inside, shafts of sun through the windows, and outside a tail fin, tailplanes, wing stubs and torn rims ---- */
+  // where sunlight entering at world point w lands on the far wall near sample i: fills hit {s, th} and returns the distance, or 0 if it escapes
+  const hit = { s: 0, th: 0 }, sunHit = (i, sW, w) => { b.crossVectors(T[i], N[i]); tmp.copy(w).sub(P[i]).addScaledVector(N[i], -R[i]);
+    const wb = tmp.dot(b), wn = tmp.dot(N[i]), db = ray.dot(b), dn = ray.dot(N[i]), aa = db * db + dn * dn, bb = 2 * (wb * db + wn * dn), cc = wb * wb + wn * wn - R[i] * R[i], disc2 = bb * bb - 4 * aa * cc; if (disc2 <= 0) return 0;
+    const t = (-bb + Math.sqrt(disc2)) / (2 * aa); hit.th = Math.atan2(wb + t * db, -(wn + t * dn)); hit.s = sW + t * ray.dot(T[i]); return t > 1 && Math.abs(hit.th) < A[i] - .05 ? t : 0; };
+  const pool = (s, th, i, halfS, halfM, k) => { const dth = halfM / R[i]; track.toWorld(s - halfS, th - dth, .09, va); track.toWorld(s - halfS, th + dth, .09, vb); track.toWorld(s + halfS, th - dth, .09, vc); track.toWorld(s + halfS, th + dth, .09, vd); glow(va, vb, vc, vd, k, k); }; // light landing on the surface
+  hulls.forEach((h, hn) => { const i0 = h[0], i1 = h[1], im = (i0 + i1) >> 1;
+    for (let i = i0 + 1; i < i1; i += 2) { frm(i); put(rib, p.copy(P[i]).addScaledVector(N[i], R[i]), m4, R[i] - .2, R[i] - .2, 1, 2); } // frames stand proud of the skin
+    for (let s = Math.ceil((sAt(i0) + 4) / 10) * 10 + 3.75; s < sAt(i1) - 4; s += 10) { // every second window gets a shaft
+      const i = Math.floor(s / ds) % n; b.crossVectors(T[i], N[i]); // windows sit at s = 5k + 3.75 (see tkHullHoles)
+      for (const sg of [-1, 1]) { tmp.copy(N[i]).multiplyScalar(-Math.cos(sg * TK_WIN)).addScaledVector(b, Math.sin(sg * TK_WIN)); if (tmp.dot(sun) < .2) continue; // sunward side only
+        track.toWorld(s, sg * TK_WIN, 0, p); const t = sunHit(i, s, p); if (!t) continue; p2.copy(p).addScaledVector(ray, t);
+        tmp.copy(N[i]).multiplyScalar(Math.sin(sg * TK_WIN)).addScaledVector(b, Math.cos(sg * TK_WIN)); // up the wall at the window
+        glow(va.copy(p).addScaledVector(tmp, 1.15), vb.copy(p).addScaledVector(tmp, -1.15), vc.copy(p2).addScaledVector(tmp, 1.5), vd.copy(p2).addScaledVector(tmp, -1.5), .06, .016);
+        glow(va.copy(p).addScaledVector(T[i], .8), vb.copy(p).addScaledVector(T[i], -.8), vc.copy(p2).addScaledVector(T[i], 1), vd.copy(p2).addScaledVector(T[i], -1), .04, .012);
+        pool(hit.s, hit.th, i, 1.3, 1.9, .3); } }
+    for (const i of [i0, i1]) { frm(i); put(ribL, p.copy(P[i]).addScaledVector(N[i], R[i]), m4, R[i] + .25, R[i] + .25, 16, P_STEEL); } // torn rim hides the gap between the two skins
+    frm(i0 + 10); const tailS = i0 + 10, crown = 2 * R[tailS] + .2, t0 = tick(); // the tail is the end you enter by: fin on the crown, raked back
+    local(tailS, 0, crown - 1, 0, p); local(tailS, 0, crown + 36, -17, p2); beam(bx, p, p2, 1.5, 25, T[tailS], hn ? 6 : 8); local(tailS, 0, crown + 36, -17, p); local(tailS, 0, crown + 40, -18, p2); beam(bx, p, p2, 1.5, 19, T[tailS], P_WHITE);
+    for (const sg of [-1, 1]) { local(tailS, sg * 7, R[tailS] + 6, -4, p); local(tailS, sg * 30, R[tailS] + 8, -13, p2); beam(bx, p, p2, 13, 1.1, N[tailS], P_WHITE); }
+    shadow(P[tailS].x, P[tailS].z, P[tailS].x - T[tailS].x * 20, P[tailS].z - T[tailS].z * 20, crown, crown + 38); local(tailS, 0, 0, -8, va); va.y = G0; mark('tailfin', va, crown + 40, t0);
+    frm(im); for (const sg of [-1, 1]) { local(im, sg * (R[im] + 8), 5.3, 14, p); local(im, sg * (R[im] + 42), 2.2, -4, p2); beam(bx, p, p2, 28, 2.2, N[im], P_ALU); // wing stubs, tips down in the sand
+      local(im, sg * (R[im] + 4.4), 5.5, 15, p); put(bx, p, m4, 10, 2.6, 34, P_ALU); // wing root, square to the hull so no corner pokes through the skin
+      local(im, sg * (R[im] + 15), 2.2, 16, p); local(im, sg * (R[im] + 16), 2.2, 34, p2); rod(cyl, p, p2, 4.6, P_ALU); local(im, sg * (R[im] + 15.5), 2.2, 34, p); p2.copy(p).addScaledVector(T[im], .8); rod(cyl, p, p2, 4.1, P_TYRE); } // an engine left under each wing
+    for (let i = i0 + 6; i < i1; i += 14) { frm(i); for (const sg of [-1, 1]) { local(i, sg * 8.9, 1.3, 0, p); put(bx, p, m4, 2.8, 3.2, 4.5, P_STEEL); } } // cradles
+    shadow(P[i0].x, P[i0].z, P[i1].x, P[i1].z, 0, 2 * R[im]); for (let i = i0; i <= i1; i++) noBuild[i] = 1; });
+
+  /* ---- hangar: sheet walls and a gabled roof over the half-pipe, lined dark, trusses overhead, glazing high in the sunward wall ---- */
+  sheds.forEach(r => { const i0 = r[0] + 2, i1 = r[1] - 2, im = (i0 + i1) >> 1, L = (i1 - i0) * ds, W = 33, EH = 23, RH = 33, DW = 24, DH = 20; frm(im);
+    const at = (x, y, z, out) => local(im, x, y - P[im].y + G0, z, out), sunSide = b.dot(sun) > 0 ? 1 : -1; // hangar coordinates: x right, y above ground, z along from the middle
+    at(0, .06, 0, p); put(bx, p, m4, W * 2 + 44, .12, L + 70, P_CONC); const t0 = tick(); // apron
+    for (const sg of [-1, 1]) { at(sg * W, EH / 2, 0, p); put(bx, p, m4, .9, EH, L, P_WALL); at(sg * (W - .7), EH / 2, 0, p); put(dark, p, m4, .5, EH, L - 1, 0); // walls and their lining
+      at(sg * (W + .6), EH, 0, p); at(0, RH + .4, 0, p2); beam(bx, p, p2, L + 3, .8, N[im], P_ROOF); at(sg * (W - .6), EH - .7, 0, p); at(0, RH - .5, 0, p2); beam(dark, p, p2, L - 1, .4, N[im], 0); // roof slope and lining
+      for (const e of [-1, 1]) { const z = e * L / 2; at(sg * (W + DW) / 2, EH / 2, z, p); put(bx, p, m4, W - DW, EH, .9, P_WALL); at(sg * (W + DW) / 2, EH / 2, z - e * .7, p); put(dark, p, m4, W - DW, EH, .4, 0); // door cheeks
+        at(sg * (DW + 5), DH / 2, z + e * 1.2, p); put(bx, p, m4, 13, DH, .5, P_GALV); } } // door leaves slid open
+    for (const e of [-1, 1]) { const z = e * L / 2; at(0, (DH + EH) / 2, z, p); put(bx, p, m4, DW * 2, EH - DH, .9, P_WALL); for (let k = 0; k < 4; k++) { const y0 = EH + k * 2.5, w = W * (1 - (k + .5) * 2.5 / (RH - EH)); at(0, y0 + 1.25, z, p); put(bx, p, m4, w * 2, 2.5, .9, P_WALL); at(0, y0 + 1.25, z - e * .7, p); put(dark, p, m4, w * 2, 2.5, .4, 0); } // lintel and gable
+      at(0, DH + 1.5, z + e * .5, p); sign(p, e < 0 ? b : ux.copy(b).negate(), N[im], 12, 3, tkSectTile(sect[im])); // name over the door, read from outside
+    }
+    for (let z = -L / 2 + 8; z <= L / 2 - 8; z += 18) { at(-W + 1, EH - .6, z, p); at(W - 1, EH - .6, z, p2); beam(dark, p, p2, .5, .7, N[im], 1); // trusses
+      for (const sg of [-1, 1]) { at(sg * (W - 1), EH - .2, z, p); at(0, RH - 1.2, z, p2); beam(dark, p, p2, .45, .6, T[im], 1);
+        for (let k = 1; k <= 3; k++) { const x = sg * (W - 1) * (1 - k / 4), yt = EH - .2 + (RH - 1 - EH) * k / 4; at(x, EH - .6, z, p); at(x, yt, z, p2); beam(dark, p, p2, .25, .25, T[im], 1); at(sg * (W - 1) * (1 - (k - 1) / 4), EH - .6, z, p); beam(dark, p, p2, .22, .22, T[im], 1); } } }
+    for (let z = -L / 2 + 17; z <= L / 2 - 10; z += 18) { const wy = 15.5, wh = 5.5, wl = 11; // glazing: bright from inside, dark glass outside, and the sun it lets in
+      at(sunSide * (W - 1.05), wy, z, p); put(lampL, p, m4, .2, wh, wl, 4); at(sunSide * (W + .5), wy, z, p); put(bx, p, m4, .3, wh, wl, P_GLASS);
+      { at(sunSide * (W - 1.2), wy, z, p); const i = mod(im + Math.round(z / ds), n), t = sunHit(i, sAt(i), p); if (!t) continue; p2.copy(p).addScaledVector(ray, t); // one sheet per window: more would stack up when you look down the shed
+        glow(va.copy(p).addScaledVector(N[im], wh / 2), vb.copy(p).addScaledVector(N[im], -wh / 2), vc.copy(p2).addScaledVector(N[im], wh / 2 + .6), vd.copy(p2).addScaledVector(N[im], -wh / 2 - .6), .03, .01); pool(hit.s, hit.th, i, 4.5, 2.6, .16); } }
+    for (const e of [-1, 1]) for (let k = 0; k < 9; k++) { const sA = sAt(e < 0 ? r[0] : r[1]) - e * k * 3, kk = .16 * (1 - k / 9), kn = .16 * (1 - (k + 1) / 9), w = 13 / R[im]; // daylight spilling in at each door
+      track.toWorld(sA, -w, .1, va); track.toWorld(sA, w, .1, vb); track.toWorld(sA - e * 3, -w, .1, vc); track.toWorld(sA - e * 3, w, .1, vd); glow(va, vb, vc, vd, kk, kn); }
+    for (const sg of [-1, 1]) { at(sg * W, 0, -L / 2, va); at(sg * W, 0, L / 2, vb); shadow(va.x, va.z, vb.x, vb.z, 0, sg === sunSide ? EH : RH); } at(0, 0, 0, va); mark('hangar', va, RH, t0);
+    for (let i = r[0] - 14; i <= r[1] + 14; i++) noBuild[mod(i, n)] = 1; });
+
+  /* ---- pipeline: flanges and saddles along the pipe, and a wheel of spokes on two A-frames holding up the loop ---- */
+  pipes.forEach(r => { let top = r[0]; for (let i = r[0]; i <= r[1]; i++) { if (P[i].y > P[top].y) top = i; noBuild[i] = 1; }
+    for (let i = r[0] + 2; i < r[1]; i += 6) { frm(i); put(ribL, p.copy(P[i]).addScaledVector(N[i], R[i]), m4, R[i] + .6, R[i] + .6, 9, P_RUST); if (P[i].y < G0 + 2 && N[i].y > .9 && i % 12 === 0) for (const sg of [-1, 1]) { local(i, sg * 9.2, 1.2, 0, p); put(bx, p, m4, 2.8, 3, 2.2, P_CONC); } }
+    if (P[top].y < G0 + 40) return; const hy = (P[top].y + P[r[0]].y) / 2, cx = P[top].x, z0 = P[r[0]].z, z1 = P[r[1]].z, zm = (z0 + z1) / 2, za = Math.min(z0, z1) - 26, zb = Math.max(z0, z1) + 26;
+    rod(cyl, p.set(cx, hy, za - 3), p2.set(cx, hy, zb + 3), 2.2, P_STEEL);
+    for (const z of [za, zb]) { for (const sg of [-1, 1]) { beam(bx, p.set(cx, hy, z), p2.set(cx + sg * 52, G0, z), 2.6, 2.6, tkYup, P_GALV); slab(bx, cx + sg * 52, G0, G0 + 1.6, z, 9, 9, 0, P_CONC); shSeg(cx, z, hy, cx + sg * 52, z, 0, 1.6); } beam(bx, p.set(cx - 26, hy / 2, z), p2.set(cx + 26, hy / 2, z), 1.4, 1.4, tkYup, P_GALV); }
+    for (let i = r[0]; i <= r[1]; i += 10) { if (P[i].y < G0 + 12) continue; va.copy(P[i]).addScaledVector(N[i], R[i]); p.set(cx, hy, lerp(zm, va.z, .7)); tmp.subVectors(va, p).normalize(); p2.copy(va).addScaledVector(tmp, -R[i] - .3); beam(bx, p, p2, .8, .8, T[i], P_GALV); }
+    for (let i = r[0]; i < r[1]; i += 3) { va.copy(P[i]).addScaledVector(N[i], R[i]); vb.copy(P[i + 3]).addScaledVector(N[i + 3], R[i + 3]); shSeg(va.x, va.z, va.y - G0, vb.x, vb.z, vb.y - G0, R[i]); }
+  });
+
+  /* ---- control tower inside the bend, its base building, and a water tower by the dune: all tall enough to reach the track ---- */
+  { const tx = 782, tz = 195; let t0 = tick(); rod(cyl, p.set(tx, G0, tz), p2.set(tx, G0 + 40, tz), 4.4, P_CONC); rod(cyl, p.set(tx, G0 + 40, tz), p2.set(tx, G0 + 41.4, tz), 8.6, P_STEEL); rod(cyl, p.set(tx, G0 + 41.4, tz), p2.set(tx, G0 + 46.4, tz), 7.2, P_GLASS);
+    rod(cyl, p.set(tx, G0 + 46.4, tz), p2.set(tx, G0 + 47.6, tz), 8.8, P_CONC); slab(bx, tx, G0 + 47.6, G0 + 58, tz, .5, .5, 0, P_STEEL); slab(lampL, tx, G0 + 58, G0 + 58.8, tz, .9, .9, 0, 2);
+    shadowOf(tx, tz, 9, 47); mark('tower', va.set(tx, G0, tz), 48, t0); slab(bx, tx - 20, G0, G0 + 7, tz + 6, 26, 15, 0, P_CREAM); slab(bx, tx - 20, G0 + 7, G0 + 7.6, tz + 6, 27.5, 16.5, 0, P_ROOF); shadowOf(tx - 20, tz + 6, 26, 7.5);
+    const wx = -330, wz = 342 + 80; t0 = tick(); for (const [dx, dz] of [[-6, -6], [6, -6], [-6, 6], [6, 6]]) beam(bx, p.set(wx + dx * 1.5, G0, wz + dz * 1.5), p2.set(wx + dx * .7, G0 + 40, wz + dz * .7), .7, .7, tkYup, P_RUST);
+    rod(cyl, p.set(wx, G0 + 40, wz), p2.set(wx, G0 + 52, wz), 9.5, P_CREAM); rod(cyl, p.set(wx, G0 + 52, wz), p2.set(wx, G0 + 53.5, wz), 10, P_RUST); rod(cyl, p.set(wx, G0, wz), p2.set(wx, G0 + 40, wz), 1.1, P_RUST); shadowOf(wx, wz, 19, 53); mark('watertower', va.set(wx, G0, wz), 54, t0); }
+
+  /* ---- windsock at the crest of the dune ---- */
+  { let c = 0; for (let i = 0; i < n; i++) if (kind[i] === K_SAND && P[i].y > P[c].y) c = i; frm(c); track.surf(c, A[c], 0, p).addScaledVector(b, 1.5); p2.copy(p).addScaledVector(N[c], 9); beam(bx, p, p2, .22, .22, T[c], P_GALV);
+    va.copy(p2).addScaledVector(T[c], -4.5).addScaledVector(N[c], -.9); o.position.copy(p2).add(va).multiplyScalar(.5); o.quaternion.setFromUnitVectors(tkYup, tmp.subVectors(va, p2).normalize()); o.scale.set(.75, 4.6, .75); push(cyl, P_SOCK); }
+
+  /* ---- the boneyard: parked wrecks in rows, a line of cut-off tail fins, spare hangars, fuel tanks. All more than 40 m from any open lip. ---- */
+  const far = (x, z, d) => { for (let i = 0; i < n; i += 4) if (Math.hypot(P[i].x - x, P[i].z - z) < d + (open(i) ? lipX(i) + Math.max(bankW[i * 2], bankW[i * 2 + 1]) + 44 : R[i] + 14)) return false; return true; };
+  const wreck = (x, z, a, sc, v) => { // a derelict airliner: v 0 whole, 1 wings gone, 2 tail section only
+    const r = 3.3 * sc, L = 46 * sc, ca = Math.cos(a), sa = Math.sin(a), hc = [P_WHITE, P_ALU, P_CREAM, P_WHITE][(tkRnd() * 4) | 0], fc = [6, 7, 8, 9, 2][(tkRnd() * 5) | 0], y = G0 + r * (v ? .82 : 1.5), at = (d, sd, h, out) => out.set(x + ca * d - sa * sd, y + h, z + sa * d + ca * sd);
+    const f0 = -L / 2, f1 = v === 2 ? -L * .12 : L / 2; rod(cyl, at(f0, 0, 0, p), at(f1, 0, 0, p2), r, hc); // nose towards +d
+    if (v < 2) { o.position.copy(at(f1, 0, 0, p)); o.rotation.set(0, -a, 0); o.scale.set(r * 2.1, r, r); push(sph, hc); }
+    o.position.copy(at(f0, 0, .25 * r, p)); o.rotation.set(0, -a, 0); o.scale.set(r * 3.4, r * .8, r * .85); push(sph, hc);
+    beam(bx, at(f0 + 1 * sc, 0, r * .6, p), at(f0 - 4.5 * sc, 0, r + 9.5 * sc, p2), .5 * sc, 7.5 * sc, va.set(ca, 0, sa), fc); // fin
+    for (const sg of [-1, 1]) { beam(bx, at(f0 + 1.5 * sc, sg * r * .5, r * .3, p), at(f0 - 2 * sc, sg * 8.5 * sc, r * .5, p2), 4.2 * sc, .35 * sc, tkYup, hc);
+      if (!v) { beam(bx, at(3 * sc, sg * r * .7, -r * .45, p), at(-6 * sc, sg * 21 * sc, -r * .1, p2), 8.5 * sc, .7 * sc, tkYup, P_ALU); if (tkRnd() < .6) rod(cyl, at(2.5 * sc, sg * 8 * sc, -r * .95, p), at(-2.2 * sc, sg * 8 * sc, -r * .95, p2), 1.25 * sc, P_STEEL); } }
+    if (!v) for (const d of [f1 - 5 * sc, -2 * sc]) slab(bx, x + ca * d, G0, y - r * .7, z + sa * d, .8 * sc, .8 * sc, -a, P_STEEL);
+    at(f0, 0, 0, p); at(f1 + (v < 2 ? r * 2 : 0), 0, 0, p2); shadow(p.x, p.z, p2.x, p2.z, 0, y - G0 + r); at(f0 - 4.5 * sc, 0, 0, p2); shadow(p.x, p.z, p2.x, p2.z, y - G0 + r, y - G0 + r + 9.5 * sc);
+    if (!v) { at(-1.5 * sc, -21 * sc, 0, p); at(-1.5 * sc, 21 * sc, 0, p2); shadow(p.x, p.z, p2.x, p2.z, y - G0 - r * .4, y - G0 - r * .2); } };
+  for (const [z, x0, x1, a0] of [[116, -430, 400, 1.02], [226, -430, 610, 2.12], [-124, -520, 330, 1.02], [458, -80, 330, 2.12]]) for (let x = x0; x <= x1; x += 74) { const zz = z + (tkRnd() - .5) * 10; if (far(x, zz, 26)) wreck(x + (tkRnd() - .5) * 8, zz, a0 + (tkRnd() - .5) * .16, .9 + tkRnd() * .35, tkRnd() < .5 ? 0 : tkRnd() < .6 ? 1 : 2); }
+  for (let x = -330; x <= 250; x += 29) { const z = -212 + (tkRnd() - .5) * 4, h = 15 + tkRnd() * 6, c = [6, 7, 8, 9, 2, 8][(tkRnd() * 6) | 0]; if (!far(x, z, 10)) continue; // fins cut off and stood in a line
+    beam(bx, p.set(x, G0, z), p2.set(x - h * .45, G0 + h, z), 1, h * .62, va.set(1, 0, 0), c); slab(bx, x - 1, G0, G0 + 1.4, z, 9, 4, 0, P_STEEL); shadow(x + 4, z, x - h * .45 - 4, z, 0, h); }
+  for (const [x, z, l] of [[560, 500, 90], [420, 506, 70], [270, 560, 80]]) { slab(bx, x, G0, G0 + 12, z, l, 44, 0, P_WALL); rod(cyl, p.set(x - l / 2, G0 + 12, z), p2.set(x + l / 2, G0 + 12, z), 9, P_ROOF, 22); slab(bx, x - l / 2 - .3, G0, G0 + 11, z, .5, 30, 0, P_STEEL); shadow(x - l / 2, z, x + l / 2, z, 0, 21); }
+  for (const [x, z] of [[400, -96], [448, -100], [424, -142]]) { rod(cyl, p.set(x, G0, z), p2.set(x, G0 + 13, z), 19, P_WHITE); rod(cyl, p.set(x, G0 + 13, z), p2.set(x, G0 + 13.6, z), 19.4, P_RUST); shadowOf(x, z, 38, 13); }
+  /* ---- dunes close by and mesas on the horizon ---- */
+  for (let k = 0, made = 0; k < 400 && made < 34; k++) { const a = tkRnd() * 6.283, d = 420 + tkRnd() * 1250, x = 90 + Math.cos(a) * d, z = 171 + Math.sin(a) * d * .85, rx = 70 + tkRnd() * 190, rz = rx * (.5 + tkRnd() * .5), h = 7 + tkRnd() * tkRnd() * 34;
+    if (!far(x, z, rx + 40) || Math.abs(x) < 720 && z > -260 && z < 600) continue; o.position.set(x, G0 - h * .15, z); o.rotation.set(0, tkRnd() * 3.1, 0); o.scale.set(rx, h, rz); push(sph, P_SAND); made++; }
+  for (let k = 0; k < 26; k++) { const a = k / 26 * 6.283 + tkRnd() * .2, d = 1380 + tkRnd() * 420, x = 90 + Math.cos(a) * d, z = 171 + Math.sin(a) * d, w = 110 + tkRnd() * 230, h = 60 + tkRnd() * tkRnd() * 190, c = 13 + ((tkRnd() * 3) | 0);
+    o.position.set(x, G0 + h / 2, z); o.rotation.set(0, tkRnd() * 3.1, 0); o.scale.set(w, h, w * (.5 + tkRnd() * .6)); push(mesa, c); o.position.y = G0 + h * .16; o.scale.set(w * 1.5, h * .32, o.scale.z * 1.55); push(mesa, 15); }
+
+  /* ---- speed pads: painted arrows, no glow ---- */
+  track.pads = tkMakePads(track); for (const pd of track.pads) kit.floor(pd.s, pd.th, pd.len, pd.r * 2, TKD_PAD);
+
+  /* ---- commit: instanced meshes, light shafts, shadows, signs ---- */
+  const inst = (g, mat, list, pal) => kit.inst(grp, g, mat, list, pal);
+  const ms = [inst(tkBox, tkLit, bx, tkPAL), inst(tkCyl, tkLit, cyl, tkPAL), inst(tkSph, tkLit, sph, tkPAL), inst(tkBox, tkUnlit, dark, tkUPAL), inst(tkRib, tkUnlit, rib, tkUPAL), inst(tkRib, tkLit, ribL, tkPAL), inst(tkBox, tkGlow, lampL, tkLAMP)]; inst(tkMesa, tkRock, mesa, tkPAL); // ms lines up with lists
+  track.lamps = inst(tkBox, tkGlow, lamps, tkHOT); track.lampKey = -1; track.lampIdle = tkLampOff; // in daylight the gate lamps are dark glass until the countdown lights them
+  const flat = (arr, mat, cols, order) => { const g = new T3.BufferGeometry(); g.setAttribute('position', new T3.Float32BufferAttribute(arr, 3)); if (cols) g.setAttribute('color', new T3.Float32BufferAttribute(cols, 3)); const m = new T3.Mesh(g, mat); m.frustumCulled = false; m.renderOrder = order; grp.add(m); return g.attributes.position; };
+  const shPos = flat(sp, tkShadowMat, null, 1); flat(lp, tkLightMat, lc, 3);
+  // each landmark can be taken out of the static scene and put back (the 'frame' handler below does it when its destruct target falls or is reset)
+  for (const lm of marks) { const set = on => { lists.forEach((l, k) => { for (let i = lm.from[k]; i < lm.to[k]; i++) ms[k].setMatrixAt(i, on ? l[i][0] : tkZero); ms[k].instanceMatrix.needsUpdate = true; }); const a = lm.from[lists.length], b2 = lm.to[lists.length]; for (let i = a; i < b2; i++) shPos.array[i] = on ? sp[i] : 0; shPos.needsUpdate = true; };
+    lm.hide = () => set(false); lm.show = () => set(true); lm.ghost = true; } // ghost: destruct draws nothing standing here, only the pieces as they break away
+  kit.signMesh(grp, canvasTex(1024, 1024, g => tkDrawDesertAtlas(g, track)), 1, g => tkDrawDesertAtlas(g, track));
+
+  /* ---- for the destructible scenery module: stretches of open channel whose 3 m to 40 m margins hold nothing of mine ---- */
+  track.clear = runs(i => A[i] < 1.45 && !noBuild[i] && N[i].y > .9 && Math.max(bankW[i * 2], bankW[i * 2 + 1]) < 13, 16).map(r => [sAt(r[0]), sAt(r[1])]);
+  return grp;
+}
+// keep the sky centred on whichever camera is about to render, so the dome never clips or shows parallax
+SD.on('view', v => { if (track && track.sky) track.sky.position.copy(v.cam.position); });
+// a landmark whose destruct target has fallen leaves the static scene, and returns when the target is reset. SD.targets lists landmark structures first, in landmark order.
+SD.on('frame', () => { const L = track && track.landmarks, tg = SD.targets; if (!L) return;
+  for (let k = 0; k < L.length; k++) { const m = L[k], t = tg && tg[k], up = !(t && t.kind === m.kind && t.alive === false); if (up !== m.up) { m.up = up; if (up) m.show(); else m.hide(); } } });
 /* ================= car =================
    Double-sided endurance prototype. The body is mirrored top to bottom: each face has its own glazed canopy, aero
    and active wing, so the car races on whichever side it lands on. Tyres stand a few centimetres proud of both
@@ -1949,7 +2361,14 @@ function dsPlan(tr, floor, opt) { // opt: show (place the showpiece), want (coun
   const okAt = i => A[i] < 1.75 && N[i].y > .9 && Math.abs(T[i].y) < .28;
   const gap = (a, b) => { const d = Math.abs(a - b); return Math.min(d, n - d); };
   // true if point p stays m clear of every part of the track except the stretch it stands beside (loops, crossovers)
-  const far = (i, p, m) => { for (let j = 0; j < n; j += 2) { if (gap(i, j) <= 40) continue; c.copy(P[j]).addScaledVector(N[j], R[j]); const lim = R[j] + m; if (c.distanceToSquared(p) < lim * lim) return false; } return true; };
+  const far = (i, p, m) => {
+    for (let j = 0; j < n; j += 2) {
+      if (gap(i, j) <= 40) continue;
+      if (A[j] > 2 || R[j] < 30) { c.copy(P[j]).addScaledVector(N[j], R[j]); const lim = R[j] + m; if (c.distanceToSquared(p) < lim * lim) return false; } // pipe or tight channel: keep clear of the whole tube
+      else for (let k = -2; k <= 2; k++) if (tr.surf(j, A[j] * k / 2, 0, c).distanceToSquared(p) < m * m) return false; // wide shallow channel (a runway): nothing like a tube, measure to the surface itself
+    }
+    return true;
+  };
   const sideClear = (i, sd) => {
     bx.crossVectors(T[i], N[i]); bx.y = 0; bx.normalize(); tr.surf(i, sd * Math.min(A[i], PI / 2), 0, q).addScaledVector(bx, sd * 14); const y0 = q.y;
     for (let dy = -60; dy <= 60; dy += 20) { q.y = Math.max(floor, y0 + dy); if (!far(i, q, 42)) return false; } return true; // room for the structure and for its fall
@@ -2007,12 +2426,12 @@ function dsBuild(tr) {
   const lmGeo = lm => { // where a landmark sits relative to the track: nearest sample, signed lateral offset, and whether it stands over the track itself
     const p = dsLmPos(lm); let i = 0;
     if (isFinite(lm.s)) i = mod(Math.round(lm.s / tr.ds), tr.n); else { let bd = 1e18; for (let j = 0; j < tr.n; j++) { const d = tr.P[j].distanceToSquared(p); if (d < bd) { bd = d; i = j; } } }
-    const bx = V().crossVectors(tr.T[i], tr.N[i]); bx.y = 0; bx.normalize(); const az = V().crossVectors(bx, dsUp), rel = p.clone().sub(tr.P[i]), lat = rel.dot(bx), A = tr.A[i];
+    const bx = V().crossVectors(tr.T[i], tr.N[i]); bx.y = 0; bx.normalize(); const az = V().crossVectors(bx, dsUp), rel = p.clone().sub(tr.P[i]), off = rel.dot(bx), A = tr.A[i];
     const lipLat = Math.abs(tr.surf(i, Math.min(A, PI / 2), 0, V()).sub(tr.P[i]).dot(bx));
-    return { p, i, bx, az, rel, lat, A, lipLat, side: lat < 0 ? -1 : 1, over: Math.abs(lat) < lipLat + 2 };
+    return { p, i, bx, az, rel, off, A, lipLat, side: off < 0 ? -1 : 1, over: Math.abs(off) < lipLat + 2 };
   };
   const siteAt = (lm, type, halfW) => { // frame for a landmark beside the track: base on the ground at lm.pos, local x = 0 at its channel-side edge
-    const g = lmGeo(lm), inner = Math.max(Math.abs(g.lat) - halfW, g.lipLat + 4); // never closer than 4 m to the lip
+    const g = lmGeo(lm), inner = Math.max(Math.abs(g.off) - halfW, g.lipLat + 4); // never closer than 4 m to the lip
     const X = g.bx.clone().multiplyScalar(g.side), Z = V().crossVectors(X, dsUp), O = tr.P[g.i].clone().addScaledVector(X, inner).addScaledVector(g.az, clamp(g.rel.dot(g.az), -30, 30)); O.y = g.p.y;
     const M = new T3.Matrix4().makeBasis(X, dsUp, Z); M.setPosition(O);
     mkS(type, g.i, g.side, M, Z, 3, g.p.y - .5); S.lm = true; S.cx = halfW; S.far = inner - g.lipLat; S.reach = inner; return S;
