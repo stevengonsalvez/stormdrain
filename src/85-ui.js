@@ -37,7 +37,8 @@ function makeHud() {
     <div class="h-tag" data-f="tag"></div><div class="h-alert" data-f="alert"></div>
     <div class="h-big" data-f="big"><b data-f="bigm"></b><span data-f="bigs"></span></div>
     <div class="h-sect" data-f="sect"><b data-f="sn"></b><span data-f="sk"></span></div>
-    <div class="h-kit"><div class="h-chip shield" data-f="shield">${uiSvg(UI_GLYPH.shield)}<span>Shield</span><kbd data-f="shieldt"></kbd></div><div class="h-chip slowc" data-f="slowc"><span>Slow-mo</span><kbd data-f="slowt"></kbd></div><div class="h-chip item" data-f="item"><span class="g" data-f="itemg"></span><span class="nm"><span data-f="itemn"></span><small data-f="itemt"></small></span><kbd data-f="itemk"></kbd></div></div>
+    <div class="h-kit"><div class="h-chip shield" data-f="shield">${uiSvg(UI_GLYPH.shield)}<span>Shield</span><kbd data-f="shieldt"></kbd></div><div class="h-chip slowc" data-f="slowc"><span>Slow-mo</span><kbd data-f="slowt"></kbd></div></div>
+    <div class="h-pow"><div class="h-slot" data-f="s1"><i>1</i><span class="g" data-f="s1g"></span><span class="nm"><b data-f="s1n"></b><small data-f="s1t"></small></span><kbd data-f="itemk"></kbd></div><div class="h-slot" data-f="s2"><i>2</i><span class="g" data-f="s2g"></span><span class="nm"><b data-f="s2n"></b><small data-f="s2t"></small></span></div></div>
     <div class="h-lock" data-f="lock"><b data-f="lockn"></b></div>
     <div class="h-speed" data-f="spd"><b data-f="kmh">0</b><span class="k">km/h</span><div class="h-boost"><i data-f="boost"></i></div></div>
     <canvas class="h-map" data-f="map" aria-hidden="true"></canvas>
@@ -45,10 +46,11 @@ function makeHud() {
   $('#huds').appendChild(d); const el = {}; d.querySelectorAll('[data-f]').forEach(e => { el[e.dataset.f] = e; });
   const rows = [...el.board.children].map(li => ({ li, pos: li.children[0], chip: li.children[1], name: li.children[2], gap: li.children[3], car: null, vis: false }));
   const h = { root: d, el, rows, tag: null, sect: -1, sectT: 0, map: null, mapT: 0, boardT: 0, spT: 0, lastT: 0, wrong: 0, alert: null, bigm: null, pop: 0, boost: -1, item: undefined, fireKey: null, camCar: null, fs: '' };
+  h.slots = [1, 2].map(k => ({ root: el['s' + k], n: el['s' + k + 'n'], t: el['s' + k + 't'], g: el['s' + k + 'g'] }));
   uiHuds.push(h); return h;
 }
 function uiHudReset(h) { // forget everything transient so a new race starts from a clean plate
-  h.tag = null; h.alert = null; h.bigm = null; h.item = undefined; h.fireKey = null; h.wrong = 0; h.lastT = 0; h.sectT = 0; h.boardT = 0; h.mapT = 0; h.spT = 0; h.camCar = null; for (const r of h.rows) r.car = null;
+  h.tag = null; h.alert = null; h.bigm = null; h.item = h.item2 = undefined; h.fireKey = null; h.wrong = 0; h.lastT = 0; h.sectT = 0; h.boardT = 0; h.mapT = 0; h.spT = 0; h.camCar = null; for (const r of h.rows) r.car = null;
   h.el.last.classList.remove('on'); h.el.sect.classList.remove('on'); h.el.tag.className = 'h-tag'; h.el.alert.className = 'h-alert'; h.el.big.className = 'h-big';
 }
 SD.on('raceSetup', () => { for (const h of uiHuds) uiHudReset(h); for (const c of SD.pool) c.uiPB = 0; });
@@ -126,8 +128,12 @@ function updateHud(v, dt) {
   uiCls(h.root, 'slowed', slowed); const sm = c.slowing > 0; uiCls(h.root, 'slowmo', sm); uiCls(el.slowc, 'on', sm); if (sm) txt(el.slowt, c.slowing.toFixed(1));
   uiCls(h.root, 'warn', warn); const sh = c.shield > 0; uiCls(h.root, 'shielded', sh); uiCls(el.shield, 'on', sh); if (sh) txt(el.shieldt, c.shield < 100 ? '' + Math.ceil(c.shield) : ''); // shield = seconds left
 
-  const it = c.item === undefined || c.item === false || c.item === '' ? null : c.item;
-  if (it !== h.item) { h.item = it; h.fireKey = null; if (it !== null) { const d = SD.items[it]; txt(el.itemn, '' + (d && d.name || it)); txt(el.itemt, d && d.tip || ''); el.itemg.innerHTML = uiGlyph(it); el.item.style.setProperty('--ic', d && d.css || ''); } el.item.classList.toggle('on', it !== null); if (v.i === 0) $('#t-fire').classList.toggle('armed', it !== null); }
+  for (let k = 0; k < 2; k++) { // power slots: 1 is what the fire button uses, 2 waits behind it
+    const id = (k ? c.item2 : c.item) || null, key = k ? 'item2' : 'item'; if (id === h[key]) continue; h[key] = id;
+    const d = id && SD.items[id], sl = h.slots[k]; txt(sl.n, id ? '' + (d && d.name || id) : 'Empty'); txt(sl.t, d && d.tip || ''); sl.g.innerHTML = id ? uiGlyph(id) : ''; sl.root.style.setProperty('--ic', d && d.css || ''); sl.root.classList.toggle('on', !!id);
+    if (!k) { h.fireKey = null; if (v.i === 0) $('#t-fire').classList.toggle('armed', !!id); }
+  }
+  const it = h.item;
   const lk = c.lock, on = !!lk && uiP.copy(lk.pos).project(v.cam).z < 1 && Math.abs(uiP.x) < 1 && Math.abs(uiP.y) < 1; uiCls(el.lock, 'on', on); // seeker lock: a reticle on the car it would chase
   if (on) { el.lock.style.left = (uiP.x * 50 + 50).toFixed(2) + '%'; el.lock.style.top = (50 - uiP.y * 50).toFixed(2) + '%'; txt(el.lockn, lk.name + ' ' + Math.max(0, Math.round(lk.total - c.total)) + ' m'); }
   if (it !== null) { const fk = uiFireKey(c.player); if (fk !== h.fireKey) { h.fireKey = fk; el.itemk.textContent = fk; el.itemk.hidden = !fk; } }

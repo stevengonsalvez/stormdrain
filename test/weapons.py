@@ -68,7 +68,7 @@ with sync_playwright() as p:
       return { len, n: P.length, rows: rows.map(r => Math.round(r.s) + ' A' + r.A + ' [' + r.th + ']'), gaps: gaps.map(Math.round), sizes: rows.map(r => r.th.length), wall: P.filter(p => Math.abs(p.th) > 1.4).length, shape: Object.keys(P[0]).join(','), items: Object.entries(SD.items).map(e => e[0] + '=' + e[1].name) }; }''')
     print(json.dumps(r, indent=1))
     check(all(300 <= g <= 500 for g in r['gaps']), 'rows every 300 to 500 m', r['gaps']); check(all(3 <= s <= 4 for s in r['sizes']), 'rows of 3 or 4', r['sizes'])
-    check(r['wall'] >= 4, 'pickups on walls and ceilings', r['wall']); check(len(r['items']) == 6, 'six items registered', r['items'])
+    check(r['wall'] >= 4, 'pickups on walls and ceilings', r['wall']); check(len(r['items']) == 7, 'seven items registered', r['items'])
     r = pg.evaluate('''() => { const SD = window.__sd, c = T.race(), P = SD.pickups[0], keep = [P.s, P.pos.clone()], ids = SD.wp.ids, o = {};
       P.s = c.s; P.pos.copy(c.pos); SD.simulate(1 / 120); o.item = c.item; o.off = !P.on; o.ev = T.ev.pickup.length; P.s = keep[0]; P.pos.copy(keep[1]);
       SD.simulate(5.8); o.stillOff = !P.on; SD.simulate(.4); o.backOn = P.on; o.known = ids.includes(o.item); o.hud = SD.items[o.item].name;
@@ -88,6 +88,20 @@ with sync_playwright() as p:
     check(r['launched'] == 1 and r['item'] is None, 'firing launches one eel and spends the item'); check(r['target'] == r['nearestAhead'] and r['target'] >= 0, 'eel targets the nearest car ahead', r['target'])
     check(r['warn'] > 0, 'target car.warn is set', r['warn']); check(r['hit'] and r['ev']['k'] == 'eel' and r['ev']['c'] == r['target'] and r['victimOff'], 'eel blasts its target', r['ev'])
     check(r['drag'] > 0 and r['expl'] == 1 and r['left'] == 0 and r['warnAfter'] == 0, 'drag applied, explosion emitted, eel returned to pool, warn cleared')
+
+    print('rocket and the second slot')
+    r = pg.evaluate('''() => { const SD = window.__sd, c = T.race(), o = {}; SD.simulate(2); const L = SD.track.len, lead = SD.race.order[0] === c ? SD.race.order[1] : SD.race.order[0];
+      const put = d => { c.s = ((lead.s + d) % L + L) % L; c.th = lead.th; c.lane = lead.lane; c.vs = lead.vs; c.vl = 0; c.psi = 0; SD.simulate(1 / 120); };
+      put(-25); T.clear(); c.item2 = 'valve'; T.press(c, 'rocket'); SD.simulate(3 / 120); o.launched = T.ev.fire.filter(e => e.id === 'rocket' && e.c === c.id).length; o.slot1 = c.item; o.slot2 = c.item2;
+      o.hit = T.until(() => T.ev.hit.length > 0, 1); o.ev = T.ev.hit[0]; o.lead = lead.id; o.me = c.id; c.item = null;
+      SD.simulate(3); put(30); T.clear(); T.press(c, 'rocket'); SD.simulate(3); o.missHits = T.ev.hit.length; o.left = SD.wp.stats().eels;
+      const P = SD.pickups[0], keep = [P.s, P.pos.clone()]; c.item = 'eel'; c.item2 = null; P.on = true; P.s = c.s; P.pos.copy(c.pos); SD.simulate(1 / 120); o.filled = c.item === 'eel' && !!c.item2;
+      P.on = true; P.s = c.s; P.pos.copy(c.pos); SD.simulate(1 / 120); o.fullKeeps = P.on; P.s = keep[0]; P.pos.copy(keep[1]); c.item = c.item2 = null; return o; }''')
+    print(json.dumps(r))
+    check(r['launched'] == 1 and r['slot1'] == 'valve' and r['slot2'] is None, 'firing spends slot 1 and slot 2 moves up', [r['slot1'], r['slot2']])
+    check(r['hit'] and r['ev']['k'] == 'rocket' and r['ev']['c'] != r['me'] and r['ev']['o'] == r['me'], 'rocket hits a car in its lane ahead', r['ev'])  # the pack is tight this early: any car in the lane counts
+    check(r['missHits'] == 0 and r['left'] == 0, 'rocket with nothing ahead burns out', [r['missHits'], r['left']])
+    check(r['filled'] and r['fullKeeps'], 'a second pickup fills slot 2, a third is left on the track')
 
     print('open sluice')
     r = pg.evaluate('''() => { const SD = window.__sd, c = T.race(), o = {}; SD.simulate(6); const S = T.snap(); SD.simulate(1.5); o.ctrl = c.vF; T.restore(S);
@@ -156,7 +170,7 @@ with sync_playwright() as p:
           const n0 = SD.pickups.length; for (let k = 0; k < 4; k++) { T.race(); SD.simulate(2); for (const x of SD.cars) { SD.items.fatberg.use(x); SD.items.eel.use(x); SD.items.valve.use(x); } SD.simulate(.3); if (k === 2) SD.loadTrack(SD.cfg.track); }
           o.inFlight = SD.wp.stats(); T.race(); o.reset = SD.wp.stats(); o.shields = SD.pool.filter(x => x.shield > 0 || x.item).length; o.pickupsSame = SD.pickups.length === n0; SD.simulate(8); if (T.bad()) o.nan = true; return o; }''')
         print(json.dumps(r, indent=1))
-        check(not r['nan'], 'no NaN'); check(r['done'], 'race finishes', r['raceTime']); check(len(r['fired']) == 6, 'all six items were used', r['fired'])
+        check(not r['nan'], 'no NaN'); check(r['done'], 'race finishes', r['raceTime']); check(len(r['fired']) == 7, 'all seven items were used', r['fired'])
         check(r['max']['eels'] <= 10 and r['max']['mines'] <= 24 and r['max']['hazards'] <= 24, 'pools stay inside their bounds', r['max'])
         a = r['after']; check(a['eels'] == 0 and a['mines'] == 0 and a['fx'] == 0 and a['hazards'] == 0, 'pools drain to zero when the firing stops', a)
         z = r['reset']; check(z['eels'] == 0 and z['mines'] == 0 and z['fx'] == 0 and z['hazards'] == 0 and z['pickupsOn'] == z['pickups'] and r['shields'] == 0 and r['pickupsSame'], 'raceSetup and track reload reset everything', z)

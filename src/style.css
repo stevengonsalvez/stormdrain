@@ -42,17 +42,17 @@ body { background: var(--ink); color: var(--mist); overflow: hidden; font-family
 /* centre column, top down: clock, last lap, state tag, alert, countdown. Offsets are in each element's own em (its font-size differs from the HUD's). */
 .h-time { position: absolute; left: 50%; top: calc(.667em + var(--sat)); transform: translateX(-50%); font: 400 1.5em/1 var(--f-mono); letter-spacing: .04em; white-space: nowrap; }
 .h-time.done { color: var(--pc); }
-.h-last { position: absolute; left: 50%; top: calc(var(--ht) + 2.1em); transform: translateX(-50%); display: flex; align-items: center; gap: .7em; white-space: nowrap; padding: .34em .7em .26em; background: var(--plate); border-bottom: 1px solid var(--line); opacity: 0; transition: opacity .25s; }
+.h-last { position: absolute; left: 50%; top: calc(var(--ht) + 5.5em); transform: translateX(-50%); display: flex; align-items: center; gap: .7em; white-space: nowrap; padding: .34em .7em .26em; background: var(--plate); border-bottom: 1px solid var(--line); opacity: 0; transition: opacity .25s; }
 .h-last.on { opacity: 1; }
 .h-last b { font: 400 1.2em/1 var(--f-mono); }
 .h-last i { font: 400 1.2em/1 var(--f-mono); font-style: normal; color: var(--mist-dim); } .h-last i:empty { display: none; }
 .h-last.gain i { color: var(--cyan); } .h-last.loss i { color: var(--sodium); }
 .h-last em { display: none; font: 700 .95em/1 var(--f-label); font-style: normal; letter-spacing: .2em; text-transform: uppercase; color: var(--ink); background: var(--sodium); padding: .22em .4em .14em; text-shadow: none; }
 .h-last.final em { display: block; }
-.h-tag { position: absolute; left: 50%; top: calc(4.7em + var(--sat)); transform: translateX(-50%); white-space: nowrap; padding: .28em 0 .22em; opacity: 0; transition: opacity .15s;
+.h-tag { position: absolute; left: 50%; top: calc(6.7em + var(--sat)); transform: translateX(-50%); white-space: nowrap; padding: .28em 0 .22em; opacity: 0; transition: opacity .15s;
   font: 700 1.3em/1 var(--f-label); letter-spacing: .3em; text-indent: .3em; text-transform: uppercase; color: var(--cyan); border-top: 1px solid currentColor; border-bottom: 1px solid currentColor; }
 .h-tag.on { opacity: 1; } .h-tag.warn { color: var(--alarm); }
-.h-alert { position: absolute; left: 50%; top: calc(6.2em + var(--sat)); transform: translateX(-50%); white-space: nowrap; display: none; padding: .3em .7em .22em;
+.h-alert { position: absolute; left: 50%; top: calc(7.6em + var(--sat)); transform: translateX(-50%); white-space: nowrap; display: none; padding: .3em .7em .22em;
   font: 700 1.45em/1 var(--f-label); letter-spacing: .26em; text-indent: .26em; text-transform: uppercase; color: var(--ink); background: var(--alarm); text-shadow: none; }
 .h-alert.on { display: block; animation: ui-blink .5s steps(1) infinite; }
 .h-big { position: absolute; left: 50%; top: 40%; transform: translate(-50%, -50%); text-align: center; white-space: nowrap; opacity: 0; transition: opacity .25s; color: var(--mist); }
@@ -67,14 +67,22 @@ body { background: var(--ink); color: var(--mist); overflow: hidden; font-family
 @keyframes ui-pop-b { from { transform: scale(1.4); opacity: .1; } }
 @keyframes ui-blink { 50% { opacity: .5; } }
 
-/* held item and shield, bottom centre */
+/* power slots, top centre under the clock: 1 is what the fire button uses, 2 waits behind it. Each power has its own colour (--ic) and mark */
+.h-pow { position: absolute; left: 50%; top: calc(var(--ht) + 2.2em); transform: translateX(-50%); display: flex; gap: .5em; align-items: stretch; }
+.h-slot { display: flex; align-items: center; gap: .55em; min-width: 9em; padding: .36em .7em .3em .5em; white-space: nowrap; background: var(--plate); border: 1px solid var(--line); color: var(--mist-dim); font: 600 1.1em/1 var(--f-label); letter-spacing: .18em; text-transform: uppercase; }
+.h-slot.on { color: var(--ic, var(--sodium)); border-color: currentColor; box-shadow: inset 0 -.16em 0 currentColor; }
+.h-slot + .h-slot { font-size: .9em; } .h-slot + .h-slot.on { opacity: .85; }
+.h-slot i { flex: none; font: 400 .9em/1 var(--f-mono); font-style: normal; letter-spacing: 0; padding: .2em .4em .12em; border: 1px solid currentColor; }
+.h-slot svg { display: block; width: 1.7em; height: 1.7em; flex: none; } .h-slot .g { display: block; } .h-slot .g:empty { display: none; }
+.h-slot .nm { display: flex; flex-direction: column; gap: .3em; } .h-slot b { font-weight: 600; } .h-slot small { font: 400 .58em/1 var(--f-mono); letter-spacing: .06em; color: var(--mist); } .h-slot small:empty { display: none; }
+.h-slot kbd { font: 400 .86em/1 var(--f-mono); letter-spacing: 0; color: var(--mist); border: 1px solid var(--mist-dim); padding: .22em .42em .14em; margin-left: .3em; } .h-slot kbd[hidden], .h-slot kbd:empty { display: none; }
+/* shield and slow-mo timers, bottom centre */
 .h-kit { position: absolute; left: 50%; bottom: var(--hb); transform: translateX(-50%); display: flex; gap: .6em; align-items: stretch; }
 .h-chip { display: none; align-items: center; gap: .5em; padding: .36em .7em .28em .6em; white-space: nowrap; background: var(--plate); border: 1px solid currentColor; font: 600 1.05em/1 var(--f-label); letter-spacing: .2em; text-transform: uppercase; }
 .h-chip.on { display: flex; }
 .h-chip svg { display: block; width: 1.35em; height: 1.35em; flex: none; }
 .h-chip .g { display: block; }
-.h-chip.item { color: var(--ic, var(--sodium)); } .h-chip.shield { color: var(--cyan); }
-.h-chip.item { font-size: 1.3em; } .h-chip .nm { display: flex; flex-direction: column; gap: .3em; } .h-chip small { font: 400 .58em/1 var(--f-mono); letter-spacing: .06em; color: var(--mist); } .h-chip small:empty { display: none; }
+.h-chip.shield { color: var(--cyan); }
 .h-chip.slowc { color: #8f9bff; } .h-chip.slowc kbd { border: 0; padding: 0; margin-left: 0; color: inherit; font-size: 1em; min-width: 3ch; }
 /* seeker lock: reticle on the car a held seeker would chase */
 .h-lock { position: absolute; display: none; width: 4.6em; height: 4.6em; margin: -2.3em 0 0 -2.3em; border: 2px solid #ff4d3d; border-radius: 50%; box-shadow: 0 0 .5em rgba(255, 77, 61, .6), inset 0 0 .5em rgba(255, 77, 61, .35); pointer-events: none;
@@ -151,7 +159,7 @@ body { background: var(--ink); color: var(--mist); overflow: hidden; font-family
 .is-touch .h-map { bottom: auto; top: calc(var(--ht) + 5em); }
 .is-touch .h-kit { left: var(--hl); transform: none; bottom: auto; top: calc(var(--ht) + var(--mh) + 6em); flex-direction: column; align-items: flex-start; }
 .is-touch .hud.no-map .h-kit { top: calc(var(--ht) + 5em); }
-.is-touch .h-chip.item kbd, .is-touch .h-sect, .is-touch .h-board { display: none !important; }
+.is-touch .h-slot kbd, .is-touch .h-sect, .is-touch .h-board { display: none !important; }
 
 /* ================= menus ================= */
 #menu { position: absolute; inset: 0; display: none; color: var(--mist); }
