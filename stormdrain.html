@@ -287,7 +287,7 @@ body { background: var(--ink); color: var(--mist); overflow: hidden; font-family
     <div class="m-title">
       <div class="m-grid">
         <div class="m-head">
-          <div class="m-eyebrow"><b>BUILD 0.10</b><span id="m-info">Outfall 9</span></div>
+          <div class="m-eyebrow"><b>BUILD 0.11</b><span id="m-info">Outfall 9</span></div>
           <div class="m-hazard"></div>
           <h1 class="m-word">STORMDRAIN</h1>
           <p class="m-premise">The flood tunnels under the drowned city run dry for six hours a night. Hold your speed and the ceiling is road.</p>
@@ -436,7 +436,62 @@ function buildTrack(def) {
     const s = mod(i * ds + d, len), f = at(s, o.f || (o.f = mk())); lv.copy(pos).sub(f.p).addScaledVector(f.n, -f.R);
     o.x = lv.dot(f.b); o.y = -lv.dot(f.n); o.r = Math.hypot(o.x, o.y) || 1e-6; o.th = Math.atan2(o.x, o.y); o.s = s; o.i = f.i; return o;
   }
-  return { def, len, n, ds, P, T, N, K, R, A, sect, names, kind, water: def.ground === undefined ? -70 : def.ground, at, surf, mk, toWorld, locate };
+  const tk = { def, len, n, ds, P, T, N, K, R, A, sect, names, kind, water: def.ground === undefined ? -70 : def.ground, at, surf, mk, toWorld, locate, spurs: [] };
+  tk.spurs = (def.routes || []).map((r, k) => tkSpur(tk, r, k)); return tk;
+}
+
+/* ================= spurs: alternate routes =================
+   A spur is a short track of its own that leaves the main surface at a fork and either rejoins it at a merge or ends in the air (a jump).
+   It is mapped onto the stretch of main it bypasses: a car on spur k has car.br = k + 1 and car.bu metres along the spur, while car.s
+   and car.total keep advancing in main-track metres (faster than the car covers ground when the spur is the shorter way), so laps,
+   places, gaps and every other module's idea of where the car is stay valid. car.th is the angle on the spur's own cross-section.
+   At a fork the spur surface IS the main surface: same radius, re-centred on the angle tha, covering tha - ma .. tha + ma (the mouth).
+   A car that crosses the fork line inside the mouth is on the spur from there; anything else stays on main. Same at the merge.
+   Route spec (def.routes): { name, note, kind ('pipe' | 'slot' | 'jump'), a, tha, ma, b, thb, mb, open (true: no merge, b is where it should land),
+   pts [[s, lat, dy, R, A, bank?, surface?]] (points placed from the main centreline at s: lat metres to the right, dy metres up),
+   blocks [[u, th, half angle]] (baffles: plates across part of the bore), pads [[u, th]] (speed pads inside), gaps [[u0, u1]] (no surface between: a jump), bait [u, th] (a weapon pickup inside, placed by the weapons module),
+   need (m/s an AI wants at the fork) }. u is metres along the spur. */
+function tkSpur(tk, r, k) {
+  const fr = tk.mk(), perp = (v, t) => v.addScaledVector(t, -v.dot(t)).normalize(), twistTo = (a, t, c) => Math.atan2(t.dot(V().crossVectors(a, c)), a.dot(c));
+  const end = (s, th, m) => { const f = tk.at(s, fr), c = Math.cos(th), sn = Math.sin(th); return { p: tk.toWorld(s, th, 0, V()), t: f.t.clone(), n: f.n.clone().multiplyScalar(c).addScaledVector(f.b, -sn), R: f.R, A: m }; };
+  const e0 = end(r.a, r.tha, r.ma), e1 = r.open ? null : end(r.b, r.thb, r.mb), kinds = tk.def.kinds || [];
+  // the first and last 24 m run straight on in the main surface, so the spur leaves and rejoins with no kink
+  const ctl = [{ p: e0.p, R: e0.R, A: e0.A, bank: 0, kind: r.pts[0] && r.pts[0][6] }, { p: e0.p.clone().addScaledVector(e0.t, 24), R: e0.R, A: e0.A, bank: 0 }];
+  for (const c of r.pts) { const f = tk.at(c[0], fr), rt = V(f.b.x, 0, f.b.z).normalize(); ctl.push({ p: f.p.clone().addScaledVector(rt, c[1]).add(V(0, c[2], 0)), R: c[3], A: c[4], bank: c[5] || 0, kind: c[6] }); }
+  if (e1) ctl.push({ p: e1.p.clone().addScaledVector(e1.t, -24), R: e1.R, A: e1.A, bank: 0 }, { p: e1.p, R: e1.R, A: e1.A, bank: 0 });
+  const m = ctl.length, last = ctl[m - 1].p, lead = e0.p.clone().addScaledVector(e0.t, -50), tail = e1 ? e1.p.clone().addScaledVector(e1.t, 50) : last.clone().multiplyScalar(2).sub(ctl[m - 2].p);
+  const curve = new T3.CatmullRomCurve3([lead].concat(ctl.map(c => c.p), [tail]), false, 'centripetal'), Q = 40, dense = [], acc = [0];
+  for (let q = 0; q <= Q * (m - 1); q++) { dense.push(curve.getPoint((1 + q / Q) / (m + 1))); if (q) acc.push(acc[q - 1] + dense[q].distanceTo(dense[q - 1])); }
+  // evenly spaced samples along a polyline
+  const even = (pl, m) => { const a = [0]; for (let q = 1; q < pl.length; q++) a.push(a[q - 1] + pl[q].distanceTo(pl[q - 1])); const l = a[a.length - 1], o = [];
+    for (let i = 0, q = 0; i <= m; i++) { const d = i * l / m; while (q < a.length - 2 && a[q + 1] < d) q++; o.push(pl[q].clone().lerp(pl[q + 1], clamp((d - a[q]) / (a[q + 1] - a[q] || 1), 0, 1))); } return o; };
+  // a spline through hand-placed points bends hardest right at the points: relax it (30 passes, about 10 m of smoothing), then space the samples evenly again
+  let P = even(dense, Math.max(4, Math.round(acc[acc.length - 1] / 2.5)));
+  for (let it = 0; it < 30; it++) { const o = P.map(v => v.clone()); for (let i = 1; i < P.length - 1; i++) P[i].copy(o[i - 1]).add(o[i + 1]).multiplyScalar(.25).addScaledVector(o[i], .5); }
+  let L = 0; for (let i = 1; i < P.length; i++) L += P[i].distanceTo(P[i - 1]);
+  const sc = L / acc[acc.length - 1], n = Math.max(4, Math.round(L / 2.5)), ds = L / n, T = [], N = [], K = [], R = new Float32Array(n + 1), A = new Float32Array(n + 1), kind = new Uint8Array(n + 1);
+  P = even(P, n); for (let q = 0; q < acc.length; q++) acc[q] *= sc; // where the control points fall along the relaxed line
+  for (let i = 0; i <= n; i++) T[i] = P[Math.min(n, i + 1)].clone().sub(P[Math.max(0, i - 1)]).normalize();
+  for (let i = 0; i <= n; i++) N[i] = perp(V(0, 1, 0), T[i]);
+  ctl[0].bank = ctl[1].bank = twistTo(N[0], T[0], e0.n); if (e1) ctl[m - 1].bank = ctl[m - 2].bank = twistTo(N[n], T[n], e1.n); // the ends roll to lie in the main surface
+  let ck = 0;
+  for (let c = 0; c < m - 1; c++) { const a = ctl[c], b = ctl[c + 1], i0 = Math.round(acc[c * Q] / ds), i1 = c === m - 2 ? n + 1 : Math.round(acc[(c + 1) * Q] / ds); if (a.kind) ck = Math.max(0, kinds.indexOf(a.kind));
+    for (let i = i0; i < i1; i++) { let f = (i - i0) / Math.max(1, Math.round(acc[(c + 1) * Q] / ds) - i0); f = f * f * (3 - 2 * f); R[i] = lerp(a.R, b.R, f); A[i] = Math.min(PI, lerp(a.R * a.A, b.R * b.A, f) / R[i]); kind[i] = ck; N[i].applyAxisAngle(T[i], lerp(a.bank, b.bank, f)); } } // width, not angle, is what eases: a wide flat mouth can narrow into a small pipe
+  for (const g of r.gaps || []) for (let i = 0; i <= n; i++) if (i * ds > g[0] && i * ds < g[1]) A[i] = 0; // a gap: no surface, the car has to fly it
+  for (let i = 0; i <= n; i++) { const a = Math.max(0, i - 2), b = Math.min(n, i + 2); K[i] = T[b].clone().sub(T[a]).multiplyScalar(1 / ((b - a) * ds)); }
+  const mk = tk.mk, bv = V(), tf = mk(), lv = V();
+  function at(u, o) { const x = clamp(u, 0, L - 1e-4) / ds, i = Math.floor(x), j = i + 1, f = x - i;
+    o.p.lerpVectors(P[i], P[j], f); o.t.lerpVectors(T[i], T[j], f).normalize(); o.n.lerpVectors(N[i], N[j], f); perp(o.n, o.t); o.b.crossVectors(o.t, o.n); o.k.lerpVectors(K[i], K[j], f);
+    o.R = lerp(R[i], R[j], f); o.A = lerp(A[i], A[j], f); o.i = i; return o; }
+  function surf(i, th, h, out) { const c = Math.cos(th), s = Math.sin(th), rr = R[i]; bv.crossVectors(T[i], N[i]); return out.copy(P[i]).addScaledVector(N[i], rr * (1 - c) + h * c).addScaledVector(bv, rr * s - h * s); }
+  function toWorld(u, th, h, out) { const f = at(u, tf), c = Math.cos(th), sn = Math.sin(th); return out.copy(f.p).addScaledVector(f.n, f.R * (1 - c) + h * c).addScaledVector(f.b, f.R * sn - h * sn); }
+  function locate(pos, i0, o) { // as the main one, but o.s is metres along the spur and may fall before 0 or past L: the point is then off the spur
+    let i = clamp(i0 | 0, 0, n), d = 0; for (let q = 0; q < 8; q++) { d = lv.subVectors(pos, P[i]).dot(T[i]); const st = Math.round(d / ds); if (!st || i + st < 0 || i + st > n) break; i += st; }
+    const u = i * ds + d, f = at(u, o.f || (o.f = mk())); lv.copy(pos).sub(f.p).addScaledVector(f.n, -f.R);
+    o.x = lv.dot(f.b); o.y = -lv.dot(f.n); o.r = Math.hypot(o.x, o.y) || 1e-6; o.th = Math.atan2(o.x, o.y); o.s = u; o.i = f.i; return o; }
+  const span = mod(r.b - r.a, tk.len), gap = r.open ? last.distanceTo(tk.at(r.b, fr).p) : 0, rate = span / (L + gap);
+  return { k, def: r, name: r.name, kind: r.kind, open: !!r.open, a: r.a, b: r.b, tha: r.tha, ma: r.ma, thb: r.thb || 0, span, L, len: L, n, ds, rate, P, T, N, K, R, A, kinds: kind, at, surf, toWorld, locate, mk,
+    sOf: u => mod(r.a + u * rate, tk.len), blocks: (r.blocks || []).map(b => ({ u: b[0], th: b[1], w: b[2] })), pads: (r.pads || []).map(b => ({ u: b[0], th: b[1], r: 2.6, len: 12 })), need: r.need || 0 };
 }
 
 /* track definitions: pts are [x, y, z, R, A, name?, note?, bank?, surface?]. R = cross-section radius, A = half-angle of surface (PI = closed pipe),
@@ -457,6 +512,11 @@ SD.trackDefs.push({ id: 'outfall9', name: 'OUTFALL 9', pts: (() => {
     [-460, 32, 100, 14, 1.2, 'OUTFALL DROP', 'Open channel · crest'], [-300, 10, 10, 16, 1.15], [-150, 1, -4, 16, 1.15]);
   return raw; })(),
   pads: [[0, 190, .9], [1, 300, PI, 3, 150], [1, 375, -2.1], [3, 150, -.9], [4, 190, 2.2], [4, 290, PI], [4, 390, -2.2]],
+  routes: [
+    { name: 'SPILLWAY LEAP', note: 'Broken chute · carry speed', kind: 'jump', a: 1950, tha: -.5, ma: .22, b: 2260, thb: -.5, mb: .4, need: 68,
+      pts: [[2015, -12, 1.5, 6, .9], [2048, -16, 1.5, 6, .9], [2076, -16, 1.5, 6, .9], [2104, -16, 5.5, 6, .9], [2138, -16, 5, 6, .9], [2166, -16, 1.5, 6, .9], [2196, -12, 1.6, 6, .9]], gaps: [[140, 184]], pads: [[236, 0], [268, 0]], bait: [205, 0] },
+    { name: 'RELIEF MAIN', note: 'Tight pipe inside the riser', kind: 'pipe', a: 2440, tha: .55, ma: .2, b: 3290, thb: .5, mb: .4, need: 40,
+      pts: [[2500, 12, -.5, 10, 2.2], [2560, 22, -1, 8, PI], [2650, 36, -2, 8, PI], [2760, 42, -3, 8, PI], [2880, 42, -4, 8, PI], [3000, 40, -5.5, 8, PI], [3100, 34, -8.5, 8, PI], [3180, 22, -7, 8, PI], [3240, 11, -1.5, 10, 2.2]], blocks: [[250, 0, .7], [480, 1.6, .7]], bait: [520, -1.2] }],
   theme: { fog: 0x0a1519, flash: 0x5d7f96, sky: 0x6d94a6, ground: 0x141a1e, moon: 0x8fb4ff, moonI: .95, moonDir: [-.4, 1, .3], density: .0014,
     city: { n: 240, x: 80, z: 350, r0: 900, r1: 1800, sq: .8, h: 520, a0: 0, a1: 2 * PI, lit: .22, win: ['#ffb45a', '#7fe9ee', '#e6f2f4'] },
     marks: [['gates', 60, -300, 0], ['stacks', 1010, 150, 1.3], ['mast', -150, 390], ['mast', 320, 930], ['tank', 40, 300], ['tank', 190, 360]] } });
@@ -482,6 +542,13 @@ SD.trackDefs.push({ id: 'penstock4', name: 'PENSTOCK 4', upright: true, pts: (()
   return raw; })(),
   pads: [[0, 150, -.9], [0, 200, .9], [1, 240, PI, 3, 200], [1, 340, -2.2, 3, 200], [2, 150, .98], [2, 150, -.98], [3, 110, 1.35, 3, 85], [4, 170, PI, 4, 140], [5, 200, 2.05], [5, 320, -2.05], [5, 440, 2.05], [6, 90, PI / 2 + 90 * PI / 120, 9, 60, PI / 2]],
   spiral: [6, 240], tower: [330, 95, 34, 86],
+  routes: [
+    { name: 'UNDERSLUICE', note: 'Gate under the weir · pads', kind: 'slot', a: 1395, tha: .5, ma: .2, b: 1840, thb: .5, mb: .4, need: 40,
+      pts: [[1450, 11, -.7, 9, 2.3], [1500, 12, -5.9, 7, PI], [1560, 12, -14.3, 7, PI], [1630, 12, -23.5, 7, PI], [1700, 12, -14.8, 7, PI], [1750, 11, -7.6, 7, PI], [1790, 10, -1.8, 9, 2.3]], blocks: [[190, 0, .8], [340, PI, .8]], pads: [[110, 0], [268, PI]] },
+    { name: 'BASIN BYPASS', note: 'Tight pipe under the bowl', kind: 'pipe', a: 1885, tha: -.55, ma: .2, b: 2305, thb: -.55, mb: .4, need: 40,
+      pts: [[1940, -13, -1.5, 10, 2.2], [1985, -27, -4, 9, PI], [2055, -44, -6, 9, PI], [2135, -40, -6, 9, PI], [2205, -24, -3, 9, PI], [2262, -9.5, 1.6, 10, 2.4]], blocks: [[160, 0, .7]], bait: [200, 1.4] },
+    { name: 'SCOUR CUT', note: 'Hatch in the wall · tight', kind: 'pipe', a: 4185, tha: -.8, ma: .28, b: 4490, thb: -.8, mb: .4, need: 40,
+      pts: [[4250, -15, 3.1, 8, 2.4], [4295, -27, 3, 7, PI], [4335, -30, 3, 7, PI], [4375, -27, 3, 7, PI], [4420, -15, 3.3, 8, 2.4]], blocks: [[150, -PI / 2, .8]], bait: [185, PI / 2] }],
   theme: { fog: 0x110d1b, flash: 0x9079d6, sky: 0x8a7cb8, ground: 0x1c1512, moon: 0xffa869, moonI: .85, moonDir: [-.6, .5, .25], density: .0012,
     city: { n: 170, x: 40, z: 140, r0: 800, r1: 1600, sq: 1, h: 640, a0: -1.25, a1: 1.7, lit: .3, win: ['#ff6a4d', '#c9a0ff', '#ffd9a0'] },
     marks: [['dam', 40, 140, 2.25, 880, 4.05, 250], ['stacks', 760, -250, 2.2], ['mast', 650, 530], ['mast', -340, -430], ['tank', 50, -430], ['tank', 200, -480]] } });
@@ -507,6 +574,13 @@ SD.trackDefs.push({ id: 'drylake27', name: 'DRY LAKE 27', upright: true, world: 
     raw.push([-520, Y, 0, 36, .85, 0, 0, .12], [-420, Y, 0, RW, RA, 'RUNWAY 27', 0, 0, 'tarmac'], [-300, Y, 0, RW, RA]);
     for (const c of raw) if (c[7]) c[1] += c[3] * (1 - Math.cos(c[7])); // a banked channel dips on its low side: lift it so the floor stays above the lake bed
     return raw; })(),
+  routes: [
+    { name: 'HULL 4', note: 'Through the wreck · pads', kind: 'slot', a: 160, tha: -.26, ma: .045, b: 450, thb: -.24, mb: .07, need: 40,
+      pts: [[235, -30, 3.4, 30, .16, 0, 'tarmac'], [275, -36, 4, 5.5, PI, 0, 'alu'], [310, -36.5, 4, 5.5, PI], [345, -36, 4, 5.5, PI], [385, -30, 3.4, 30, .16, 0, 'tarmac']], blocks: [[150, -1.1, 1]], pads: [[110, .45], [185, .45]] },
+    { name: 'CULVERT', note: 'Pipe through the berm', kind: 'pipe', a: 1360, tha: .6, ma: .16, b: 1730, thb: .6, mb: .35, need: 40,
+      pts: [[1460, 19, -.3, 9, 2, .2, 'pipe'], [1500, 27, -.8, 6, PI], [1545, 30, -.8, 6, PI], [1590, 27, -.8, 6, PI], [1630, 19, -.3, 9, 2, .2]], blocks: [[160, 0, .8]], bait: [200, -1.3] },
+    { name: 'BONEYARD CUT', note: 'Sand trough · jump the scrap', kind: 'jump', a: 2975, tha: .5, ma: .12, b: 3455, thb: .5, mb: .22, need: 66,
+      pts: [[3070, 31, -.5, 16, .9, .3, 'sand'], [3130, 45, -.7, 14, 1, .35], [3180, 50, -.7, 14, 1, .35], [3230, 50, 2.6, 14, 1, .35], [3270, 50, 2.6, 14, 1, .35], [3320, 46, -.7, 14, 1, .35], [3370, 31, -.5, 16, .9, .3]], gaps: [[176, 212]], bait: [245, 0] }],
   pads: [[0, 300, .22], [0, 420, -.22], [1, 150, PI], [2, 150, -.95, 3, 110], [3, 80, .95], [3, 160, -.95], [4, 60, PI, 2, 240], [4, 120, -2, 2, 240], [6, 180, -.6, 2, 150]], // none on the dune: a surge on the ramp would overshoot the landing
   // fog is the haze distant things fade into: the sky dome's horizon band, '#d8bc8e', taken to linear light. moon is the sun here.
   theme: { fog: 0xaf8145, flash: 0xaf8145, sky: 0x8fb0dc, ground: 0x7a5a36, moon: 0xffc98a, moonI: 1.8, moonDir: TK_SUN, density: .00046, hemiI: .66, rain: 0, storm: 0, exposure: .92, bloom: .3 } });
@@ -537,6 +611,16 @@ const tkPadTex = canvasTex(64, 64, (g, w, h) => {
 });
 const tkPadMat = new T3.MeshBasicMaterial({ map: tkPadTex, color: new T3.Color(2.6, 1.7, .35), transparent: true, blending: T3.AdditiveBlending, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
 const tkWrap = a => mod(a + PI, 2 * PI) - PI;
+// alternate routes on the night tracks: the main concrete, but the painted chevrons glow alarm red and the edges carry hazard dashes
+let tkSpurMat = null;
+function tkNightSpur() {
+  if (tkSpurMat) return tkSpurMat;
+  const g2 = canvasTex(512, 1024, (g, w, h) => { g.fillStyle = '#000'; g.fillRect(0, 0, w, h); g.lineCap = 'square'; g.lineJoin = 'miter';
+    for (const [y, a, lw] of [[150, .95, 20], [260, .5, 14], [660, .95, 20], [770, .5, 14]]) { g.strokeStyle = `rgba(255,70,50,${a})`; g.lineWidth = lw; g.beginPath(); g.moveTo(146, y + 96); g.lineTo(256, y); g.lineTo(366, y + 96); g.stroke(); }
+    g.fillStyle = 'rgba(255,150,40,.8)'; for (let y = 20; y < h; y += 64) g.fillRect(6, y, 8, 34); });
+  g2.encoding = T3.sRGBEncoding;
+  return tkSpurMat = new T3.MeshStandardMaterial({ map: concrete, emissiveMap: g2, emissive: 0xffffff, emissiveIntensity: 1.6, roughness: .4, metalness: .15, side: T3.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+}
 const TK_STENCIL = '"Saira Stencil One", Impact, sans-serif', TK_MONO = '"Share Tech Mono", monospace';
 // sign atlas tiles in pixels [x, y, w, h] on a 1024 square: lap gate banner, one tile per section name, chevrons, flat swatches (cyan, sodium, paint)
 const TK_BANNER = [0, 0, 1024, 200], TK_CHEV = [0, 768, 384, 128], TK_SW = [[20, 950, 8, 8], [100, 950, 8, 8], [180, 950, 8, 8]], tkSectTile = k => [(k % 2) * 512, 208 + (k >> 1) * 136, 512, 128];
@@ -611,6 +695,112 @@ function tkKit(track) {
   };
   return { b, p, p2, tmp, o, m4, q, push, frm, local, put, beam, rod, slab, hring, sign, decal, floor, paint, stripe, inst, signMesh };
 }
+/* surface of one spur as a geometry: M quads round, wound to face into the channel, one material group per surface kind.
+   uvOf(sp, i, th, out) maps a vertex, shade(sp, i) is its vertex colour. flip turns the normals outward: the night tunnel mesh is lit that
+   way round (it is what keeps its concrete dark under the moon), and a spur has to match it. */
+function tkSpurGeo(sp, M, uvOf, shade, flip) {
+  const rows = sp.n + 1, cols = M + 1, pos = new Float32Array(rows * cols * 3), nor = new Float32Array(rows * cols * 3), uv = new Float32Array(rows * cols * 2), col = new Float32Array(rows * cols * 3), byKind = [], idx = [], b = V(), p = V(), u2 = new T3.Vector2();
+  for (let i = 0; i < rows; i++) { const A = Math.max(sp.A[i], .001), sh = shade ? shade(sp, i) : 1; b.crossVectors(sp.T[i], sp.N[i]);
+    for (let j = 0; j <= M; j++) { const th = -A + 2 * A * j / M, c = Math.cos(th), s = Math.sin(th), k = i * cols + j; sp.surf(i, th, 0, p); pos.set([p.x, p.y, p.z], k * 3);
+      const ns = flip ? -1 : 1; nor.set([ns * (c * sp.N[i].x - s * b.x), ns * (c * sp.N[i].y - s * b.y), ns * (c * sp.N[i].z - s * b.z)], k * 3); uvOf(sp, i, th, u2); uv.set([u2.x, u2.y], k * 2); col.set([sh, sh, sh], k * 3); } }
+  for (let i = 0; i < sp.n; i++) { if (sp.A[i] < .01 || sp.A[i + 1] < .01) continue; const l = byKind[sp.kinds[i]] || (byKind[sp.kinds[i]] = []); for (let j = 0; j < M; j++) { const a = i * cols + j, c = a + cols; l.push(a, a + 1, c, a + 1, c + 1, c); } } // a gap has no surface
+  const g = new T3.BufferGeometry(); byKind.forEach((l, k) => { g.addGroup(idx.length, l.length, k); for (const v of l) idx.push(v); });
+  g.setAttribute('position', new T3.BufferAttribute(pos, 3)); g.setAttribute('normal', new T3.BufferAttribute(nor, 3)); g.setAttribute('uv', new T3.BufferAttribute(uv, 2)); g.setAttribute('color', new T3.BufferAttribute(col, 3)); g.setIndex(idx); return g;
+}
+/* holes in the main surface: returns rowCut(sample, A, M), which flags the quads (M across, from -A to A) of one row that lie inside the bore
+   of a spur near its fork or its merge. The builders leave those out, so the way into a route is a real opening and not a drive through a wall.
+   On open channel the strip of wall left between a hole and the lip goes too: no lintel hanging across the mouth. */
+function tkCutter(track) {
+  const sp = track.spurs, o = {}, p = V(), len = track.len, fl = new Uint8Array(64); if (!sp.length) return null;
+  const hit = (s, th) => {
+    for (const q of sp) { const da = mod(s - q.a + len / 2, len) - len / 2, db = mod(s - q.b + len / 2, len) - len / 2, nearA = da > 0 && da < 150, nearB = !q.open && db < 0 && db > -150; if (!nearA && !nearB) continue;
+      track.toWorld(s, th, 0, p); const L = q.locate(p, nearA ? Math.min(q.n, Math.round(da / q.ds)) : Math.max(0, q.n + Math.round(db / q.ds)), o), f = L.f;
+      if (L.s > 1 && L.s < q.L - 1 && f.A > .01 && L.r < f.R - .3 && L.r > f.R - 7 && (f.A >= PI - .02 || Math.abs(L.th) < f.A)) return true; }
+    return false; };
+  return (i, A, M) => { const s = (i + .5) * track.ds; let lo = -1, hi = M;
+    for (let j = 0; j < M; j++) { fl[j] = hit(s, -A + 2 * A * (j + .5) / M) ? 1 : 0; if (fl[j] && A < 2.6) { if (j < M / 2) lo = j; else hi = Math.min(hi, j); } }
+    for (let j = 0; j <= lo; j++) fl[j] = 1; for (let j = hi; j < M; j++) fl[j] = 1; return fl; };
+}
+// true if world point p is inside the bore of any spur, or within m of it: scenery of the main track stays out of there
+function tkSpurNear(track) {
+  const c = V(); return (p, m) => { for (const sp of track.spurs) for (let j = 0; j <= sp.n; j += 2) { const r = sp.R[j] + m; if (c.copy(sp.P[j]).addScaledVector(sp.N[j], sp.R[j]).distanceToSquared(p) < r * r) return true; } return false; };
+}
+
+/* ================= alternate routes: surface, rails, signs, baffles, pads =================
+   One builder for both worlds. Night: the spur, its rails and its signs glow alarm red. Desert: hazard yellow paint, nothing glows.
+   Every fork gets two boards on the lip before it, three arrows and two gate lines painted on the main surface, and a post at each edge of
+   the mouth (the posts are what a car clips when it misses). o: night, mats (one per surface kind), uv(sp, i, th, out), shade(sp, i),
+   and for the desert bank (sand material), skin (outer skin material per surface kind, for hulls and pipes) and scrap (material of the junk under a gap) */
+const TKR_ARROW = [672, 0, 160, 256], TKR_HAZ = [864, 0, 160, 128], TKR_WARN = [880, 160, 8, 8], TKR_PAD = [672, 272, 160, 232], tkrBoard = k => [0, k * 136, 640, 128];
+function tkDrawRoutes(g, track, night) {
+  const warn = night ? '#ff4a36' : '#e9b21e', ink = night ? '#d5e2e4' : '#1b1917', bg = night ? '#070a0c' : '#e2ad22', sub = night ? '#ff9a2e' : '#1b1917';
+  g.clearRect(0, 0, 1024, 512); g.textBaseline = 'middle'; g.textAlign = 'left'; g.lineJoin = 'miter'; g.lineCap = 'butt';
+  track.spurs.forEach((sp, k) => { const t = tkrBoard(k), d = sp.tha < 0 ? -1 : 1, ax = d < 0 ? 70 : 570, tx = d < 0 ? 138 : 26, y = t[1];
+    g.fillStyle = bg; g.fillRect(0, y, 640, 128); g.fillStyle = night ? warn : ink; g.fillRect(0, y, 640, 8); g.fillRect(0, y + 120, 640, 8);
+    g.beginPath(); g.moveTo(ax + d * 48, y + 64); g.lineTo(ax - d * 4, y + 20); g.lineTo(ax - d * 4, y + 46); g.lineTo(ax - d * 48, y + 46); g.lineTo(ax - d * 48, y + 82); g.lineTo(ax - d * 4, y + 82); g.lineTo(ax - d * 4, y + 108); g.fill(); // arrow towards the mouth
+    g.fillStyle = ink; g.font = '400 58px ' + TK_STENCIL; g.fillText(sp.name, tx, y + 50, 474); g.fillStyle = sub; g.font = '23px ' + TK_MONO; g.fillText((sp.def.note || '').toUpperCase(), tx + 2, y + 100, 474); });
+  g.strokeStyle = warn; g.lineWidth = 30; for (const y of [128, 240]) { g.beginPath(); g.moveTo(694, y); g.lineTo(752, y - 96); g.lineTo(810, y); g.stroke(); } // surface arrow: two chevrons, pointing along the track
+  g.save(); g.beginPath(); g.rect(864, 0, 160, 128); g.clip(); g.fillStyle = night ? '#1a0707' : '#1b1917'; g.fillRect(864, 0, 160, 128); g.fillStyle = warn;
+  for (let x = 736; x < 1024; x += 64) { g.beginPath(); g.moveTo(x, 128); g.lineTo(x + 128, 0); g.lineTo(x + 160, 0); g.lineTo(x + 32, 128); g.fill(); } g.restore(); // hazard stripes
+  g.fillStyle = warn; g.fillRect(868, 148, 32, 32);
+  g.strokeStyle = night ? '#ff9a2e' : '#e9b21e'; g.lineWidth = 20; for (const y of [352, 426, 500]) { g.beginPath(); g.moveTo(696, y); g.lineTo(752, y - 60); g.lineTo(808, y); g.stroke(); } // painted pad
+}
+function tkRoutes(track, grp, o) {
+  if (!track.spurs.length) return;
+  const { n, P, T, N, R, A, len, ds } = track, night = o.night, tf = track.mk(), lo = {}, rp = [], ru = [], rl = [], pp = [], pu = [], bk = [], bku = [], bkc = [], dark = [], lit = [], scrap = [], u2 = new T3.Vector2();
+  const qa = V(), qb = V(), qc = V(), qd = V(), p = V(), p2 = V(), b = V(), nr = V(), lt = V(), m4 = new T3.Matrix4(), ob = new T3.Object3D();
+  const ruv = (t, u, v) => ru.push((t[0] + t[2] * u) / 1024, 1 - (t[1] + t[3] * (1 - v)) / 512);
+  const quad = (a, c, d, e, t, u0, u1, v0, v1) => { for (const [v, uu, vv] of [[a, u0, v0], [c, u1, v0], [d, u0, v1], [c, u1, v0], [e, u1, v1], [d, u0, v1]]) { rp.push(v.x, v.y, v.z); ruv(t, uu, vv); } }; // a c / d e: faces the side that sees a to c running left to right with d above
+  const dec = (sh, u, th, lenS, wid, t, lift) => { // decal on the surface of a sheet (main track or spur), image top along the track
+    const dth = wid / sh.at(u, tf).R, ku = Math.max(1, Math.ceil(lenS / 4)), kv = 3, h = lift || .09;
+    for (let a = 0; a < ku; a++) for (let c = 0; c < kv; c++) { const s0 = u + (a / ku - .5) * lenS, s1 = u + ((a + 1) / ku - .5) * lenS, t0 = th + (c / kv - .5) * dth, t1 = th + ((c + 1) / kv - .5) * dth;
+      sh.toWorld(s0, t0, h, qa); sh.toWorld(s0, t1, h, qb); sh.toWorld(s1, t0, h, qc); sh.toWorld(s1, t1, h, qd); quad(qa, qb, qc, qd, t, c / kv, (c + 1) / kv, a / ku, (a + 1) / ku); } };
+  const box = (list, pos, basis, sx, sy, sz) => { ob.position.copy(pos); if (basis) ob.quaternion.setFromRotationMatrix(basis); else ob.quaternion.set(0, 0, 0, 1); ob.scale.set(sx, sy, sz); ob.updateMatrix(); list.push(ob.matrix.clone()); };
+  const frame = (f, th) => { const c = Math.cos(th), s = Math.sin(th); nr.copy(f.n).multiplyScalar(c).addScaledVector(f.b, -s); lt.copy(f.n).multiplyScalar(s).addScaledVector(f.b, c); return m4.makeBasis(p2.copy(lt).negate(), nr, f.t); }; // x = left, y = off the surface, z = along
+  const onMain = (q, s) => { const M = track.locate(q, Math.floor(mod(s, len) / ds), lo); return Math.abs(M.r - M.f.R) < 1.6 && Math.abs(M.th) < M.f.A + .05; }; // still lying in the main surface: no rail, no bank there
+  track.spurs.forEach((sp, k) => {
+    const mesh = new T3.Mesh(tkSpurGeo(sp, 24, o.uv, o.shade, night), o.mats); mesh.frustumCulled = false; grp.add(mesh);
+    for (let i = 0; i < sp.n; i++) { // lips: glowing rails at night, banks of sand down to the lake bed by day
+      const A0 = sp.A[i], A1 = sp.A[i + 1]; if (A0 > (night ? 3 : 1.45) || A1 > (night ? 3 : 1.45) || A0 < .01 || A1 < .01) continue;
+      for (const sg of [-1, 1]) { sp.surf(i, sg * A0, 0, qa); sp.surf(i + 1, sg * A1, 0, qc); if (onMain(qa, sp.sOf(i * sp.ds)) || onMain(qc, sp.sOf(i * sp.ds))) continue;
+        if (night) { sp.surf(i, sg * A0, .5, qb); sp.surf(i + 1, sg * A1, .5, qd); for (const v of [qa, qc, qb, qb, qc, qd]) rl.push(v.x, v.y, v.z); }
+        else { const toe = (lp, j, out) => { b.crossVectors(sp.T[j], sp.N[j]); b.y = 0; b.normalize(); out.copy(lp).addScaledVector(b, sg * (Math.max(0, lp.y - track.water) * 2.4 + .6)); out.y = track.water - .05; }; toe(qa, i, qb); toe(qc, i + 1, qd);
+          for (const v of sg > 0 ? [qa, qb, qc, qc, qb, qd] : [qa, qc, qb, qc, qd, qb]) { bk.push(v.x, v.y, v.z); bku.push(v.x / 14, v.z / 14); bkc.push(1, 1, 1); } } } }
+    if (o.skin) { const M = 20, byKind = {}; // outer skin a hand's width outside every enclosed stretch, so a hull or a pipe takes the sun from outside
+      for (let i = 0; i < sp.n; i++) { const mat = o.skin[sp.kinds[i]]; if (!mat || sp.A[i] < 1.2 || sp.A[i + 1] < 1.2) continue; const l = byKind[sp.kinds[i]] || (byKind[sp.kinds[i]] = { pos: [], nor: [], uv: [], mat });
+        const vert = (r, j) => { const A = sp.A[r], th = -A + 2 * A * j / M, c = Math.cos(th), sn = Math.sin(th); b.crossVectors(sp.T[r], sp.N[r]); sp.surf(r, th, -.3, p); l.pos.push(p.x, p.y, p.z); l.nor.push(sn * b.x - c * sp.N[r].x, sn * b.y - c * sp.N[r].y, sn * b.z - c * sp.N[r].z); o.uv(sp, r, th, u2); l.uv.push(u2.x, u2.y); };
+        for (let j = 0; j < M; j++) { vert(i, j); vert(i + 1, j); vert(i, j + 1); vert(i, j + 1); vert(i + 1, j); vert(i + 1, j + 1); } }
+      for (const kk in byKind) { const l = byKind[kk], g = new T3.BufferGeometry(); g.setAttribute('position', new T3.Float32BufferAttribute(l.pos, 3)); g.setAttribute('normal', new T3.Float32BufferAttribute(l.nor, 3)); g.setAttribute('uv', new T3.Float32BufferAttribute(l.uv, 2)); const m = new T3.Mesh(g, l.mat); m.frustumCulled = false; grp.add(m); } }
+    // the approach, on the main surface
+    const f0 = track.at(sp.a, track.mk()), sg = sp.tha < 0 ? -1 : 1, wid = Math.min(7, 2 * sp.ma * f0.R * .62);
+    for (let j = 0; j < 3; j++) dec(track, sp.a - 150 + 45 * j, sp.tha, 16, wid, TKR_ARROW);
+    for (const e of [-1, 1]) { const th = sp.tha + e * (sp.ma + .8 / f0.R); dec(track, sp.a - 32, sp.tha + e * sp.ma, 64, .7, TKR_WARN); if (Math.abs(th) > f0.A) continue;
+      frame(f0, th); box(dark, track.toWorld(sp.a, th, 1.7, p), m4, .55, 3.4, .55); box(lit, track.toWorld(sp.a, th, 3.75, p), m4, .9, .7, .9); }
+    for (const back of [200, 75]) { const i = Math.floor(mod(sp.a - back, len) / ds) % n; if (A[i] > 2.2) continue; b.crossVectors(T[i], N[i]);
+      track.surf(i, sg * A[i], 0, p); p2.copy(p).addScaledVector(N[i], 2.6); m4.makeBasis(qa.copy(b).negate(), N[i], T[i]); box(dark, p2, m4, .4, 5.2, .4);
+      p2.copy(p).addScaledVector(N[i], 5.4).addScaledVector(b, -sg * 3.2); box(dark, qb.copy(p2).addScaledVector(T[i], .16), m4, 11.6, 2.6, .2);
+      qa.copy(p2).addScaledVector(b, -5.5).addScaledVector(N[i], -1.1); qb.copy(qa).addScaledVector(b, 11); qc.copy(qa).addScaledVector(N[i], 2.2); qd.copy(qb).addScaledVector(N[i], 2.2); quad(qa, qb, qc, qd, tkrBoard(k), 0, 1, 0, 1); }
+    for (const bl of sp.blocks) for (let j = 0; j < 8; j++) { const a0 = bl.th - bl.w + 2 * bl.w * j / 8, a1 = a0 + bl.w / 4; // baffle: a striped plate standing 3.2 m off the wall
+      sp.toWorld(bl.u, a0, 0, qa); sp.toWorld(bl.u, a1, 0, qb); sp.toWorld(bl.u, a0, 3.2, qc); sp.toWorld(bl.u, a1, 3.2, qd); quad(qa, qb, qc, qd, TKR_HAZ, j / 8, (j + 1) / 8, 0, 1); quad(qb, qa, qd, qc, TKR_HAZ, (j + 1) / 8, j / 8, 0, 1); }
+    for (const g of sp.def.gaps || []) for (const u of [g[0] - 3, g[1] + 3]) { const f = sp.at(u, tf), w = 2 * f.A * f.R; dec(sp, u, 0, 3.4, w * .96, TKR_HAZ); // the edges of a gap: hazard paint and a marker on each lip
+      for (const e of [-1, 1]) { frame(f, e * f.A); box(lit, sp.toWorld(u, e * f.A, 1, p), m4, .7, 2, .7); } }
+    if (!night) for (const g of sp.def.gaps || []) for (let j = 0; j < 3; j++) { const f = sp.at(lerp(g[0] + 7, g[1] - 7, j / 2), tf); frame(f, 0); p.copy(f.p).addScaledVector(lt, (j - 1) * 2.5); p.y = track.water + 1.3; box(scrap, p, m4, 12.2, 2.6, 2.5); } // scrap containers lying across the gap, under the flight path
+    for (const pd of sp.pads) { const r = sp.at(pd.u, tf).R; if (!night) { dec(sp, pd.u, pd.th, pd.len, pd.r * 2, TKR_PAD); continue; }
+      const pt = (u, v) => { sp.toWorld(pd.u + (u - .5) * pd.len, pd.th + (v - .5) * 2 * pd.r / r, .08, p); pp.push(p.x, p.y, p.z); pu.push(v, u * 2); };
+      for (let a = 0; a < 5; a++) for (let c = 0; c < 4; c++) { const u0 = a / 5, u1 = (a + 1) / 5, v0 = c / 4, v1 = (c + 1) / 4; pt(u0, v0); pt(u0, v1); pt(u1, v0); pt(u1, v0); pt(u0, v1); pt(u1, v1); } }
+    if (night) for (let i = 10; i < sp.n; i += 20) { const q = sp.P[i]; if (sp.N[i].y < .85 || q.y < -62) continue; let ok = true; // pylons down to the water wherever nothing of the main track is in the way
+      for (let j = 0; j < n && ok; j += 2) if (Math.hypot(P[j].x - q.x, P[j].z - q.z) < R[j] + 5) ok = false;
+      if (ok) box(dark, p.set(q.x, (q.y - .4 - 69.5) / 2, q.z), null, 2.6, q.y - .4 + 69.5, 2.6); }
+  });
+  const flat = (arr, uvs, mat, order) => { if (!arr.length) return; const g = new T3.BufferGeometry(); g.setAttribute('position', new T3.Float32BufferAttribute(arr, 3)); if (uvs) g.setAttribute('uv', new T3.Float32BufferAttribute(uvs, 2)); const m = new T3.Mesh(g, mat); m.frustumCulled = false; if (order) m.renderOrder = order; grp.add(m); return g; };
+  const inst = (list, mat) => { if (!list.length) return; const m = new T3.InstancedMesh(tkBox, mat, list.length); list.forEach((e, i) => m.setMatrixAt(i, e)); m.frustumCulled = false; grp.add(m); };
+  const tex = canvasTex(1024, 512, g => tkDrawRoutes(g, track, night)); tex.encoding = T3.sRGBEncoding;
+  flat(rp, ru, new T3.MeshBasicMaterial({ map: tex, color: night ? new T3.Color(1.9, 1.9, 1.9) : new T3.Color(1, 1, 1), alphaTest: .4, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }));
+  if (document.fonts && document.fonts.load) Promise.all([document.fonts.load('58px ' + TK_STENCIL), document.fonts.load('23px ' + TK_MONO)]).then(() => { tkDrawRoutes(tex.image.getContext('2d'), track, night); tex.needsUpdate = true; }).catch(() => {});
+  flat(rl, null, new T3.MeshBasicMaterial({ color: new T3.Color(1.15, .17, .11), side: T3.DoubleSide })); flat(pp, pu, tkPadMat, 2);
+  const bg = flat(bk, bku, o.bank); if (bg) { bg.setAttribute('color', new T3.Float32BufferAttribute(bkc, 3)); bg.computeVertexNormals(); }
+  inst(dark, night ? tkDark : new T3.MeshLambertMaterial({ color: 0x24262a })); inst(lit, night ? tkBeacon : new T3.MeshLambertMaterial({ color: 0xc98a12 })); if (o.scrap) inst(scrap, o.scrap);
+}
 function buildWorld(track) { return track.def.world === 'desert' ? tkDesert(track) : tkNight(track); }
 
 function tkNight(track) {
@@ -627,10 +817,12 @@ function tkNight(track) {
       uv.set([th / (2 * PI) * 6, r / n * vT], o * 2);
     }
   }
-  for (let r = 0, k = 0; r < n; r++) for (let j = 0; j < M; j++) { const a = r * cols + j, c = a + cols; idx.set([a, c, a + 1, a + 1, c, c + 1], k); k += 6; }
+  const cut = tkCutter(track); let nq = 0;
+  for (let r = 0; r < n; r++) { const fl = cut && cut(r, A[r], M); for (let j = 0; j < M; j++) { if (fl && fl[j]) continue; const a = r * cols + j, c = a + cols; idx.set([a, c, a + 1, a + 1, c, c + 1], nq); nq += 6; } }
   const geo = new T3.BufferGeometry();
-  geo.setAttribute('position', new T3.BufferAttribute(pos, 3)); geo.setAttribute('normal', new T3.BufferAttribute(nor, 3)); geo.setAttribute('uv', new T3.BufferAttribute(uv, 2)); geo.setIndex(new T3.BufferAttribute(idx, 1));
+  geo.setAttribute('position', new T3.BufferAttribute(pos, 3)); geo.setAttribute('normal', new T3.BufferAttribute(nor, 3)); geo.setAttribute('uv', new T3.BufferAttribute(uv, 2)); geo.setIndex(new T3.BufferAttribute(idx.subarray(0, nq), 1));
   grp.add(new T3.Mesh(geo, new T3.MeshStandardMaterial({ map: concrete, emissiveMap: glow, emissive: 0xffffff, emissiveIntensity: 1.5, roughness: .4, metalness: .15, side: T3.DoubleSide })));
+  tkRoutes(track, grp, { night: true, mats: [tkNightSpur()], uv: (sp, i, th, out) => out.set(th / (2 * PI) * 6, i * sp.ds / 40) }); // alternate routes: same wet concrete, their own warning glow
   const closed = i => A[mod(i, n)] > 3.1, open = i => A[mod(i, n)] < 2.6;
 
   /* ---- lip rails on open channel: cyan on the left, sodium on the right ---- */
@@ -823,7 +1015,7 @@ function tkNight(track) {
 SD.on('step', () => {
   const ps = track && track.pads; if (!ps || SD.locked) return;
   for (let k = 0; k < SD.cars.length; k++) {
-    const c = SD.cars[k]; if (!c.on || c.surge > .9) continue;
+    const c = SD.cars[k]; if (!c.on || c.br || c.surge > .9) continue; // a car on an alternate route is not on the main surface: its pads are handled with the route
     for (let j = 0; j < ps.length; j++) {
       const pd = ps[j], d = mod(c.s - pd.s + track.len / 2, track.len) - track.len / 2; if (d < -pd.len / 2 - 1 || d > pd.len / 2 + 1) continue;
       if (Math.abs(tkWrap(c.th - pd.th)) * track.R[pd.i] > pd.r + .6) continue;
@@ -975,15 +1167,15 @@ function tkDesert(track) {
   const shade = i => kind[i] === K_FLOOR ? shedShade(i) : kind[i] === K_ALU || kind[i] === K_PIPE ? lerp(1, .36, clamp((A[i] - 2.2) / .9, 0, 1)) : 1;
   track.shade = Float32Array.from({ length: n }, (_, i) => shade(i)); // 1 in the open, down to .36 under a roof: for anything that wants to dim itself indoors
   const uvOf = (i, th, r, out) => { const k = kind[i], s = r * ds; if (k === K_ALU) out.set(th / (2 * PI) + .5, s / 5); else if (k === K_PIPE) out.set(th / (2 * PI) * 4, s / 10); else { const w = k === K_FLOOR ? 12 : k === K_SAND ? 14 : 16; out.set(th * R[i] / w + .5, s / w); } return out; };
-  const M = 40, rows = n + 1, cols = M + 1, uv2 = new T3.Vector2();
+  const M = 40, rows = n + 1, cols = M + 1, uv2 = new T3.Vector2(), cut = tkCutter(track); let mats;
   { const pos = new Float32Array(rows * cols * 3), nor = new Float32Array(rows * cols * 3), uv = new Float32Array(rows * cols * 2), col = new Float32Array(rows * cols * 3), byKind = KT.map(() => []);
     for (let r = 0; r < rows; r++) { const i = r % n, sh = shade(i); b.crossVectors(T[i], N[i]);
       for (let j = 0; j <= M; j++) { const th = -A[i] + 2 * A[i] * j / M, c = Math.cos(th), s = Math.sin(th), k = r * cols + j;
         track.surf(i, th, 0, p); pos.set([p.x, p.y, p.z], k * 3); nor.set([c * N[i].x - s * b.x, c * N[i].y - s * b.y, c * N[i].z - s * b.z], k * 3); uvOf(i, th, r, uv2); uv.set([uv2.x, uv2.y], k * 2); col.set([sh, sh, sh], k * 3); } }
-    for (let r = 0; r < n; r++) for (let j = 0; j < M; j++) { const a = r * cols + j, c = a + cols; byKind[kind[r]].push(a, a + 1, c, a + 1, c + 1, c); } // wound to face into the channel
+    for (let r = 0; r < n; r++) { const fl = cut && cut(r, A[r], M); for (let j = 0; j < M; j++) { if (fl && fl[j]) continue; const a = r * cols + j, c = a + cols; byKind[kind[r]].push(a, a + 1, c, a + 1, c + 1, c); } } // wound to face into the channel
     const geo = new T3.BufferGeometry(), idx = []; byKind.forEach((l, k) => { geo.addGroup(idx.length, l.length, k); for (const v of l) idx.push(v); });
     geo.setAttribute('position', new T3.BufferAttribute(pos, 3)); geo.setAttribute('normal', new T3.BufferAttribute(nor, 3)); geo.setAttribute('uv', new T3.BufferAttribute(uv, 2)); geo.setAttribute('color', new T3.BufferAttribute(col, 3)); geo.setIndex(idx);
-    const mats = { tarmac: tkMatte(tkTarmac), pipe: tkSurf(tkPipeTex, { roughness: .8 }), floor: tkMatte(tkSlab), alu: tkSurf(tkAluTex, { alphaTest: .5, roughness: .55, metalness: .35 }), sand: tkMatte(tkSandTex) };
+    mats = { tarmac: tkMatte(tkTarmac), pipe: tkSurf(tkPipeTex, { roughness: .8 }), floor: tkMatte(tkSlab), alu: tkSurf(tkAluTex, { alphaTest: .5, roughness: .55, metalness: .35 }), sand: tkMatte(tkSandTex) };
     grp.add(new T3.Mesh(geo, KT.map(k => mats[k]))); }
   { // outer skins for the hulls and the pipeline, a hand's width outside the running surface, so the outside takes full sun
     const pos = [], nor = [], uv = [], idx = [[], []]; let base = 0;
@@ -997,11 +1189,11 @@ function tkDesert(track) {
   /* ---- ground, and banks of sand (concrete in the hangar) from each lip of open channel down to it ---- */
   const lake = tkLake.clone(); lake.needsUpdate = true; lake.repeat.set(110, 110);
   const ground = new T3.Mesh(new T3.PlaneGeometry(7700, 7700), new T3.MeshLambertMaterial({ map: lake })); ground.rotation.x = -PI / 2; ground.position.set(90, G0, 171); grp.add(ground);
-  const bankW = new Float32Array(n * 2); // how far each bank reaches out from the lip, per side
+  const bankW = new Float32Array(n * 2), nearSpur = tkSpurNear(track); // how far each bank reaches out from the lip, per side
   { const pos = [], uv = [], col = [], toe = [V(), V(), V(), V()], lip = [V(), V(), V(), V()], cS = new T3.Color(1, 1, 1), cF = tkSrgb('#b1ada3');
     const edge = (i, sg, lp, tp) => { track.surf(i, sg * A[i], 0, lp); b.crossVectors(T[i], N[i]); tmp.set(b.x, 0, b.z).normalize(); const h = Math.max(0, lp.y - G0), w = h * (kind[i] === K_FLOOR ? .35 : 2.4) + .6; bankW[i * 2 + (sg > 0 ? 1 : 0)] = w; tp.copy(lp).addScaledVector(tmp, sg * w); tp.y = G0 - .05; };
     for (let i = 0; i < n; i++) { const j = (i + 1) % n; if (A[i] > 1.45 || A[j] > 1.45) continue; // past that the lips curl over and there is nothing for sand to lie against
-      for (const sg of [-1, 1]) { edge(i, sg, lip[0], toe[0]); edge(j, sg, lip[1], toe[1]); const c = kind[i] === K_FLOOR ? cF : cS, sh = kind[i] === K_FLOOR ? shedShade(i) : 1;
+      for (const sg of [-1, 1]) { edge(i, sg, lip[0], toe[0]); edge(j, sg, lip[1], toe[1]); let thru = false; for (let k = 0; k <= 6 && !thru; k++) thru = nearSpur(tmp.copy(lip[0]).lerp(toe[0], k / 6), 1); if (thru) continue; /* an alternate route runs through here: no sand across it */ const c = kind[i] === K_FLOOR ? cF : cS, sh = kind[i] === K_FLOOR ? shedShade(i) : 1;
         for (const v of sg > 0 ? [lip[0], toe[0], lip[1], lip[1], toe[0], toe[1]] : [lip[0], lip[1], toe[0], lip[1], toe[1], toe[0]]) { pos.push(v.x, v.y, v.z); uv.push(v.x / 14, v.z / 14); col.push(c.r * sh, c.g * sh, c.b * sh); } } }
     const geo = new T3.BufferGeometry(); geo.setAttribute('position', new T3.Float32BufferAttribute(pos, 3)); geo.setAttribute('uv', new T3.Float32BufferAttribute(uv, 2)); geo.setAttribute('color', new T3.Float32BufferAttribute(col, 3)); geo.computeVertexNormals();
     grp.add(new T3.Mesh(geo, tkMatte(tkSandTex))); }
@@ -1157,6 +1349,12 @@ function tkDesert(track) {
   // a landmark's shadow can be lifted off the ground and laid back (the 'frame' handler below does it when the destruct target falls or is reset)
   for (const lm of marks) { const set = on => { for (let i = lm.from; i < lm.to; i++) shPos.array[i] = on ? sp[i] : 0; shPos.needsUpdate = true; }; lm.hide = () => set(false); lm.show = () => set(true); }
   kit.signMesh(grp, canvasTex(1024, 1024, g => tkDrawDesertAtlas(g, track)), 1, g => tkDrawDesertAtlas(g, track));
+
+  /* ---- alternate routes: the same surfaces as the main track, drawn just proud of it where the two lie together ---- */
+  tkRoutes(track, grp, { night: false, mats: KT.map(k => { const m = mats[k].clone(); m.polygonOffset = true; m.polygonOffsetFactor = m.polygonOffsetUnits = -1; return m; }), bank: tkMatte(tkSandTex), scrap: new T3.MeshLambertMaterial({ color: 0x7a3f24 }),
+    skin: { [K_ALU]: new T3.MeshStandardMaterial({ map: tkSkinTex, alphaTest: .5, roughness: .7, metalness: .1 }), [K_PIPE]: new T3.MeshStandardMaterial({ map: tkPipeTex, roughness: .85, metalness: .2 }) },
+    shade: (u, i) => lerp(1, .36, clamp((u.A[i] - 2.2) / .9, 0, 1)),
+    uv: (u, i, th, out) => { const k = u.kinds[i], s = i * u.ds; if (k === K_ALU) out.set(th / (2 * PI) + .5, s / 5); else if (k === K_PIPE) out.set(th / (2 * PI) * 4, s / 10); else { const w = k === K_FLOOR ? 12 : k === K_SAND ? 14 : 16; out.set(th * u.R[i] / w + .5, s / w); } return out; } });
 
   /* ---- for the destructible scenery module: stretches of open channel whose 3 m to 40 m margins hold nothing of mine ---- */
   track.clear = runs(i => A[i] < 1.45 && !noBuild[i] && N[i].y > .9 && Math.max(bankW[i * 2], bankW[i * 2 + 1]) < 13, 16).map(r => [sAt(r[0]), sAt(r[1])]);
@@ -1580,84 +1778,128 @@ function animCar(c, dt) {
 }
 /* ================= physics =================
    Cars live in track space: s along the centreline, th around the cross-section, psi heading relative to the track.
-   On the surface they are kinematic; when support goes negative they detach and fly as free bodies until they touch down. */
+   On the surface they are kinematic; when support goes negative they detach and fly as free bodies until they touch down.
+   Alternate routes (track.spurs, see 10-track.js): a car on spur k has br = k + 1 and bu metres along it; s and total go on counting in
+   main-track metres, th is the angle on the spur's own cross-section. rk marks a route in progress (on the spur, or in the air beyond the
+   end of an open one): a car lost while rk is set goes back to the fork with the total it had there, so a failed shortcut never gains ground. */
 const G = V(0, -30, 0), H = .78, STEP = 1 / 120, SLOW = .5, ASSIST = .5, GRIP_K = .019, GRIP_MAX = 45;
-const fr = { p: V(), t: V(), n: V(), b: V(), k: V(), R: 0, A: 0, i: 0 }, loc = {};
+const fr = { p: V(), t: V(), n: V(), b: V(), k: V(), R: 0, A: 0, i: 0 }, loc = {}, loc2 = {}, VOID = .01; // a sheet narrower than VOID is a gap: nothing to drive or land on
 const nrm = V(), lat = V(), fw = V(), up = V(), rt = V(), tA = V(), tB = V(), tC = V(), m4 = new T3.Matrix4(), q1 = new T3.Quaternion();
 function newCar(id) {
   return { id, name: 'CAR ' + (id + 1), human: false, player: -1, auto: false, active: false, input: { steer: 0, gas: 0, brake: 0, boost: false, fire: false },
     s: 0, th: 0, psi: 0, vs: 0, vl: 0, vF: 0, on: true, flip: false, air: 0, i: 0, pos: V(), vel: V(), n: V(0, 1, 0), t: V(1, 0, 0), lat: V(0, 0, 1), q: new T3.Quaternion(), w: V(),
     steer: 0, gas: 0, boost: 1, boosting: false, support: 30, power: 1, surge: 0, drag: 0, lane: 0,
     total: 0, lap: 0, lapT: 0, last: 0, best: 0, place: 1, finished: false, finishT: 0, item: null, impact: 0, scrape: 0, tele: true,
-    slow: 0, pp: V(), sp: V(), rp: V(), pq: new T3.Quaternion(), sq: new T3.Quaternion(), bl: false }; // slow = seconds of slowed time left. The rest is render blending, see SD.blend
+    slow: 0, pp: V(), sp: V(), rp: V(), pq: new T3.Quaternion(), sq: new T3.Quaternion(), bl: false, // slow = seconds of slowed time left. The rest is render blending, see SD.blend
+    br: 0, bu: 0, bi: 0, rk: 0, rkT: 0, mIn: false, noFork: false }; // alternate routes: spur the car is on (0 = main), metres along it, spur sample, route in progress, total at its fork, was inside the main channel last step (airborne over a spur)
 }
+const sheet = c => c.br ? track.spurs[c.br - 1] : track; // the surface a car is on: a spur or the main track
+const gapS = (a, b) => mod(a - b + track.len / 2, track.len) - track.len / 2; // signed main-track distance from b to a
 function pose(c, snap) { // world position, orientation and velocity from track-space state
-  const f = track.at(c.s, fr), ct = Math.cos(c.th), st = Math.sin(c.th);
+  const f = sheet(c).at(c.br ? c.bu : c.s, fr), ct = Math.cos(c.th), st = Math.sin(c.th);
   nrm.copy(f.n).multiplyScalar(ct).addScaledVector(f.b, -st); lat.copy(f.n).multiplyScalar(st).addScaledVector(f.b, ct);
   c.pos.copy(f.p).addScaledVector(f.n, f.R * (1 - ct)).addScaledVector(f.b, f.R * st).addScaledVector(nrm, H);
   fw.copy(f.t).multiplyScalar(Math.cos(c.psi)).addScaledVector(lat, Math.sin(c.psi));
   up.copy(nrm).multiplyScalar(c.flip ? -1 : 1); rt.crossVectors(up, fw);
   q1.setFromRotationMatrix(m4.makeBasis(rt, up, fw)); if (snap) c.q.copy(q1); else c.q.slerp(q1, .16);
-  c.vel.copy(f.t).multiplyScalar(c.vs).addScaledVector(lat, c.vl); c.n.copy(nrm); c.t.copy(f.t); c.lat.copy(lat); c.i = f.i; return f;
+  c.vel.copy(f.t).multiplyScalar(c.vs).addScaledVector(lat, c.vl); c.n.copy(nrm); c.t.copy(f.t); c.lat.copy(lat);
+  if (c.br) { c.bi = f.i; c.i = Math.floor(c.s / track.ds) % track.n; } else c.i = f.i; return f; // c.i is always a main-track sample
 }
-function place(c, s, v, th) { c.s = mod(s, track.len); c.th = th || 0; c.psi = 0; c.vs = v; c.vl = 0; c.on = true; c.flip = false; c.air = 0; c.w.set(0, 0, 0); c.tele = true; pose(c, true); }
+function place(c, s, v, th) { c.br = c.rk = 0; c.s = mod(s, track.len); c.th = th || 0; c.psi = 0; c.vs = v; c.vl = 0; c.on = true; c.flip = false; c.air = 0; c.w.set(0, 0, 0); c.tele = true; pose(c, true); }
+// put a lost car back: where it is, or at the fork of the route it was trying, with the total it had there less the run-up
+function reset(c) { if (c.rk) { const sp = track.spurs[c.rk - 1]; c.total = c.rkT - 20; place(c, sp.a - 20, 25, 0); SD.emit('routeFail', c, sp); } else place(c, c.s, 25); }
+// an airborne car meets sheet tk at L (a locate result): if it is on the inside of the surface and moving into it, it lands there
+function touchDown(c, tk, L) {
+  const f = L.f, r = L.r, lim = f.R - H, full = f.A >= PI - .02;
+  tC.copy(f.b).multiplyScalar(L.x / r).addScaledVector(f.n, -L.y / r); const vr = c.vel.dot(tC);
+  if (!(r >= lim && r < lim + 4 && vr > 0 && f.A > VOID && (full || Math.abs(L.th) <= f.A + .06))) return false;
+  c.th = full ? L.th : clamp(L.th, -f.A, f.A); const ct = Math.cos(c.th), st = Math.sin(c.th); // whichever side faces the surface becomes the running side
+  nrm.copy(f.n).multiplyScalar(ct).addScaledVector(f.b, -st); lat.copy(f.n).multiplyScalar(st).addScaledVector(f.b, ct);
+  c.flip = up.set(0, 1, 0).applyQuaternion(c.q).dot(nrm) < 0;
+  c.vs = c.vel.dot(f.t); c.vl = c.vel.dot(lat); // fw still holds the car's forward axis from the caller
+  const pv = Math.atan2(c.vl, c.vs), pf = fw.dot(f.t), pl = fw.dot(lat); c.psi = Math.hypot(pf, pl) > .3 ? Math.atan2(pl, pf) : pv;
+  if (Math.cos(c.psi - pv) < .3 && Math.hypot(c.vs, c.vl) > 10) c.psi = pv;
+  c.impact = Math.max(c.impact, vr); c.on = true; return true;
+}
 
 function stepCar(c, dt) {
-  const inp = c.input, lock = SD.locked, gas = lock ? 0 : inp.gas, brake = lock ? 0 : inp.brake;
+  const inp = c.input, lock = SD.locked, gas = lock ? 0 : inp.gas, brake = lock ? 0 : inp.brake, spurs = track.spurs;
   c.steer += (inp.steer - c.steer) * Math.min(1, dt * 9); c.gas = gas;
   c.boosting = !lock && inp.boost && c.boost > .02 && gas > 0;
   c.boost = clamp(c.boost + (c.boosting ? -.3 : .11) * dt, 0, 1);
   if (c.surge > 0) c.surge -= dt; if (c.drag > 0) c.drag -= dt;
   if (c.on) {
-    const f = track.at(c.s, fr), ct = Math.cos(c.th), st = Math.sin(c.th);
+    const sp = c.br ? spurs[c.br - 1] : null, f = (sp || track).at(sp ? c.bu : c.s, fr), ct = Math.cos(c.th), st = Math.sin(c.th);
     nrm.copy(f.n).multiplyScalar(ct).addScaledVector(f.b, -st); lat.copy(f.n).multiplyScalar(st).addScaledVector(f.b, ct);
-    let cp = Math.cos(c.psi), sp = Math.sin(c.psi), vF = c.vs * cp + c.vl * sp, vS = -c.vs * sp + c.vl * cp;
+    let cp = Math.cos(c.psi), sp2 = Math.sin(c.psi), vF = c.vs * cp + c.vl * sp2, vS = -c.vs * sp2 + c.vl * cp;
     c.psi += c.steer * lerp(2.1, 1.05, clamp(Math.abs(vF) / 100, 0, 1)) * dt * clamp(vF / 8, -1, 1);
     vF += (gas * 38 * c.power + (c.boosting ? 34 : 0) + (c.surge > 0 ? 40 : 0) - brake * (vF > 1 ? 70 : 22) - .0042 * vF * Math.abs(vF) * (c.drag > 0 ? 3.5 : 1) - .03 * vF) * dt;
     if (lock) vF *= Math.exp(-8 * dt);
     if (vF < -25) vF = -25;
     c.vF = vF;
     vS *= Math.exp(-(brake > .5 && Math.abs(c.steer) > .5 ? 2.2 : 7) * dt); // brake + steer loosens the belts into a slide
-    cp = Math.cos(c.psi); sp = Math.sin(c.psi);
-    let vs = vF * cp - vS * sp + G.dot(f.t) * .5 * dt, vl = vF * sp + vS * cp + G.dot(lat) * dt;
+    cp = Math.cos(c.psi); sp2 = Math.sin(c.psi);
+    let vs = vF * cp - vS * sp2 + G.dot(f.t) * .5 * dt, vl = vF * sp2 + vS * cp + G.dot(lat) * dt;
     // the track bends under the car: in track space that rotates velocity and heading. ASSIST steers part of it for you.
     const kL = f.k.dot(lat), kN = f.k.dot(nrm), rot = -vs * kL * dt * (1 - ASSIST), cr = Math.cos(rot), sr = Math.sin(rot);
     c.vs = vs * cr - vl * sr; c.vl = vs * sr + vl * cr; c.psi += rot;
-    c.s = mod(c.s + c.vs * dt, track.len); c.total += c.vs * dt; c.th += c.vl / f.R * dt;
-    if (f.A >= PI - .02) c.th = mod(c.th + PI, 2 * PI) - PI;
-    else if (Math.abs(c.th) > f.A) { const sg = Math.sign(c.th); c.th = sg * f.A; if (c.vl * sg > 0) { c.scrape = Math.max(c.scrape, Math.abs(c.vl)); c.vl *= -.25; c.vs *= .985; c.psi *= .7; } }
+    const adv = c.vs * dt, u0 = c.bu; let fA = f.A, off = false;
+    if (sp) { c.bu += adv; c.total += adv * sp.rate; c.s = sp.sOf(clamp(c.bu, 0, sp.L)); } else { c.s = mod(c.s + adv, track.len); c.total += adv; }
+    c.th += c.vl / f.R * dt;
+    if (sp) { // on a spur: baffles and pads, then the two ends
+      for (let k = 0; k < sp.blocks.length; k++) { const b = sp.blocks[k]; if (u0 < b.u && c.bu >= b.u && Math.abs(mod(c.th - b.th + PI, 2 * PI) - PI) < b.w) { c.vs *= .3; c.vl *= .3; c.impact = Math.max(c.impact, 26); c.scrape = Math.max(c.scrape, 40); SD.emit('routeHit', c, sp); } }
+      for (let k = 0; k < sp.pads.length; k++) { const b = sp.pads[k]; if (c.surge <= .9 && Math.abs(c.bu - b.u) < b.len / 2 + 1 && Math.abs(mod(c.th - b.th + PI, 2 * PI) - PI) * f.R < b.r + .6) { c.surge = 1.2; if (SD.sfx) SD.sfx('surge', .7, c.pos); SD.emit('pad', c, b); } }
+      if (c.bu >= sp.L) { if (sp.open) off = true; else { c.br = c.rk = 0; c.s = mod(sp.b + (c.bu - sp.L), track.len); c.th += sp.thb; fA = track.at(c.s, fr).A; } } // merged, or off the end of a jump
+      else if (c.bu < 0) { c.br = c.rk = 0; c.s = mod(sp.a + c.bu, track.len); c.th += sp.tha; fA = track.at(c.s, fr).A; } // backed out through the fork
+    } else if (adv > 0 && !c.noFork) for (let k = 0; k < spurs.length; k++) { // crossing a fork line: inside the mouth is on the spur, the rim of the mouth costs speed
+      const q = spurs[k], g = gapS(c.s, q.a); if (g < 0 || g >= adv + 1e-6) continue; const d = c.th - q.tha, e = Math.abs(d) - q.ma;
+      if (e <= 0) { c.br = c.rk = k + 1; c.bu = g; c.th = d; c.rkT = c.total - g; fA = q.A[0]; SD.emit('route', c, q); }
+      else if (e < 1.5 / f.R) { c.vs *= .55; c.th += Math.sign(d) * (1.5 / f.R - e); c.impact = Math.max(c.impact, 16); c.scrape = Math.max(c.scrape, 30); SD.emit('routeHit', c, q); }
+      break; }
+    if (c.br && sp && Math.abs(c.th) > fA) { const e = sp.L - c.bu; // the first and last metres of a spur still lie in the main surface: over the edge there is simply back on main (6 m at the fork: past the posts you are in)
+      if (c.bu < 6) { c.br = c.rk = 0; c.total = c.rkT + c.bu; c.s = mod(sp.a + c.bu, track.len); c.th += sp.tha; fA = track.at(c.s, fr).A; }
+      else if (!sp.open && e < 18) { c.br = c.rk = 0; c.total = c.rkT + sp.span - e; c.s = mod(sp.b - e, track.len); c.th += sp.thb; fA = track.at(c.s, fr).A; } }
+    if (fA >= PI - .02) c.th = mod(c.th + PI, 2 * PI) - PI;
+    else if (Math.abs(c.th) > fA) { const sg = Math.sign(c.th); c.th = sg * fA; if (c.vl * sg > 0) { c.scrape = Math.max(c.scrape, Math.abs(c.vl)); c.vl *= -.25; c.vs *= .985; c.psi *= .7; } }
     if (c.psi > PI) c.psi -= 2 * PI; else if (c.psi < -PI) c.psi += 2 * PI;
     // what holds the car on: gravity into the surface, curvature, and speed-dependent downforce
     const v2 = c.vs * c.vs + c.vl * c.vl;
     c.support = -G.dot(nrm) + c.vl * c.vl / f.R + c.vs * c.vs * kN + Math.min(GRIP_K * v2, GRIP_MAX);
+    if (off) c.bu = sp.L;
     pose(c);
-    if (c.support < 0) { c.on = false; c.air = 0; c.w.set(0, 0, 0); c.pos.addScaledVector(c.n, .05); }
+    if (c.support < 0 || fA < VOID || off) { c.on = false; c.air = 0; c.mIn = false; c.w.set(0, 0, 0); c.pos.addScaledVector(c.n, .05);
+      if (off) { c.br = 0; c.i = Math.floor(sp.b / track.ds) % track.n; } } // off an open end: from here it is tracked against the main track, starting where it should come down
   } else {
     c.air += dt; c.vel.addScaledVector(G, dt); c.pos.addScaledVector(c.vel, dt);
     fw.set(0, 0, 1).applyQuaternion(c.q); c.w.addScaledVector(fw, -inp.steer * 7 * dt).multiplyScalar(1 - .8 * dt);
     const wl = c.w.length(); if (wl > 1e-4) { q1.setFromAxisAngle(tA.copy(c.w).divideScalar(wl), wl * dt); c.q.premultiply(q1); }
-    const L = track.locate(c.pos, c.i, loc), f = L.f, r = L.r, lim = f.R - H, full = f.A >= PI - .02; c.i = L.i;
-    c.total += mod(L.s - c.s + track.len / 2, track.len) - track.len / 2; c.s = L.s;
-    tC.copy(f.b).multiplyScalar(L.x / r).addScaledVector(f.n, -L.y / r); const vr = c.vel.dot(tC);
-    if (r > f.R * .35) c.n.copy(tC).negate();
-    if (r >= lim && r < lim + 4 && vr > 0 && (full || Math.abs(L.th) <= f.A + .06)) { // touchdown: whichever side faces the surface becomes the running side
-      c.th = full ? L.th : clamp(L.th, -f.A, f.A); const ct = Math.cos(c.th), st = Math.sin(c.th);
-      nrm.copy(f.n).multiplyScalar(ct).addScaledVector(f.b, -st); lat.copy(f.n).multiplyScalar(st).addScaledVector(f.b, ct);
-      c.flip = up.set(0, 1, 0).applyQuaternion(c.q).dot(nrm) < 0;
-      c.vs = c.vel.dot(f.t); c.vl = c.vel.dot(lat);
-      const pv = Math.atan2(c.vl, c.vs), pf = fw.dot(f.t), pl = fw.dot(lat); c.psi = Math.hypot(pf, pl) > .3 ? Math.atan2(pl, pf) : pv;
-      if (Math.cos(c.psi - pv) < .3 && Math.hypot(c.vs, c.vl) > 10) c.psi = pv;
-      c.impact = Math.max(c.impact, vr); c.on = true; pose(c);
-    } else if (c.air > 3.5 || r > f.R + 40) place(c, c.s, 25);
+    let done = false;
+    if (c.br) { // in the air over a spur: land on it, or on the main track if that comes up first, or carry on past its end
+      const sp = spurs[c.br - 1], L = sp.locate(c.pos, c.bi, loc), u = clamp(L.s, 0, sp.L); c.bi = L.i;
+      c.total += (u - c.bu) * sp.rate; c.bu = u; c.s = sp.sOf(u); if (L.r > L.f.R * .35) c.n.copy(tC.copy(L.f.b).multiplyScalar(L.x / L.r).addScaledVector(L.f.n, -L.y / L.r)).negate();
+      if (L.s >= 0 && L.s <= sp.L && touchDown(c, sp, L)) { pose(c); done = true; }
+      else { const M = track.locate(c.pos, c.i, loc2);
+        const inM = M.r < M.f.R - H; // only a car that was inside the main channel can land in it: a spur that runs close outside the wall must not count
+        if (c.mIn && touchDown(c, track, M)) { c.total += gapS(M.s, c.s); c.s = M.s; c.br = c.rk = 0; pose(c); done = true; }
+        else if (L.s > sp.L) { c.br = 0; c.i = sp.open ? Math.floor(sp.b / track.ds) % track.n : M.i; }
+        c.mIn = inM; }
+    } else {
+      const L = track.locate(c.pos, c.i, loc), f = L.f, r = L.r; c.i = L.i;
+      c.total += gapS(L.s, c.s); c.s = L.s;
+      if (r > f.R * .35) c.n.copy(tC.copy(f.b).multiplyScalar(L.x / r).addScaledVector(f.n, -L.y / r)).negate();
+      if (touchDown(c, track, L)) { c.rk = 0; pose(c); done = true; }
+      else if (!c.rk && r > f.R + 40) { reset(c); done = true; }
+    }
+    if (!done && (c.air > 3.5 || c.rk && c.pos.y < track.water - 2)) reset(c); // lost: too long in the air, or a missed route has dropped it into the water (or through the lake bed)
   }
   c.lapT += dt;
 }
 // knock a car off the surface: impulse is a world-space velocity change, spin is tumble strength in rad/s. Weapons and wrecks call this.
 SD.blast = (c, impulse, spin) => { if (c.on) { c.on = false; c.air = 0; c.pos.addScaledVector(c.n, .3); } c.vel.add(impulse); rv(c.w, spin || 0); };
-SD.respawn = c => place(c, c.s, 25);
+SD.respawn = reset;
 
 function shove(c, dir, ov, j) {
-  if (c.on) { const ds = dir.dot(c.t), dl = dir.dot(c.lat); c.s = mod(c.s + ds * ov, track.len); c.th += dl * ov / track.R[c.i]; c.vs += ds * j; c.vl += dl * j; }
+  if (c.on) { const ds = dir.dot(c.t), dl = dir.dot(c.lat), sp = c.br ? track.spurs[c.br - 1] : null; if (sp) c.bu = clamp(c.bu + ds * ov, 0, sp.L - .01); else c.s = mod(c.s + ds * ov, track.len); c.th += dl * ov / (sp ? sp.R[c.bi] : track.R[c.i]); c.vs += ds * j; c.vl += dl * j; }
   else { c.pos.addScaledVector(dir, ov); c.vel.addScaledVector(dir, j); }
 }
 function collide() { // cars are 3.8 m spheres to each other
@@ -1751,7 +1993,7 @@ const aiPilot = { name: 'AUTO', pace: 0, late: 0, wob: 0, line: .6, roof: 0, bia
 const aiLevels = [{ pow: .93, ahead: .06, behind: .015, use: .45, mercy: 25 }, { pow: .98, ahead: .035, behind: .035, use: .8, mercy: 10 }, { pow: .985, ahead: .02, behind: .05, use: 1, mercy: 4 }];
 const aiCand = new Float32Array(24), aiOm = new Uint8Array(8), aiOt = new Float32Array(8), aiOu = new Float32Array(8), aiOg = new Float32Array(8), aiOv = new Float32Array(8);
 const AI_HZ = 12, aiHt = new Float32Array(AI_HZ), aiHf = new Float32Array(AI_HZ), aiHr = new Float32Array(AI_HZ), aiHd = new Float32Array(AI_HZ), aiHs = new Float32Array(AI_HZ);
-const aiU = V(), aiRt = V(), aiFw = V(), aiGhost = newCar(99);
+const aiU = V(), aiRt = V(), aiFw = V(), aiGhost = newCar(99); aiGhost.noFork = true; // the crest test car never turns off into an alternate route
 const aiRef = new Float64Array(1); // rubber-band reference total, in a typed slot so the write every step cannot allocate
 let aiTk = null, aiTick = 0, aiRefOn = false;
 const aiWrap = x => x - 2 * PI * Math.floor((x + PI) / (2 * PI));
@@ -1885,7 +2127,7 @@ SD.on('raceSetup', R => {
     const c = cs[k], a = c.ai || aiInit(c), p = a.p = c.human ? aiPilot : aiCrew[c.id % aiCrew.length];
     if (!c.human) c.name = p.name;
     a.bias = c.human ? 0 : p.bias + (rn() - .5) * .06; a.day = (rn() - .5) * .05; a.ph = rn() * 2 * PI; a.per = 2 * PI / (22 + rn() * 20); a.react = p.react * (.6 + rn() * .8);
-    a.side = c.th < 0 ? -1 : 1; a.off = c.th - aiPref(a, c.i); a.stuck = 0; a.lift = 0; a.bOn = false; a.bFloor = 0; a.bud = 1;
+    a.side = c.th < 0 ? -1 : 1; a.off = c.th - aiPref(a, c.i); a.stuck = 0; a.lift = 0; a.bOn = false; a.bFloor = 0; a.bud = 1; a.rtK = -1; a.rtGo = false; a.rtBad = 0;
     a.item = null; a.kind = 0; a.hold = 0; a.wait = 0; a.fire = false; a.gA = 1e9; a.gB = -1e9; a.cA = a.cB = null; a.dN = a.dH = a.gH = 1e9; a.hitT = -99; a.aimT = 0; // aimT 0: every human starts the race inside the mercy window
   }
 });
@@ -1901,11 +2143,11 @@ function aiPlan(c, a, i) {
   let no = 0; a.gA = 1e9; a.gB = -1e9; a.cA = a.cB = null; a.dN = a.dH = a.gH = 1e9;
   for (let k = 0; k < cars.length; k++) {
     const o = cars[k]; if (o === c) continue;
-    const g = mod(o.s - c.s + half, len) - half, cv = c.vs - o.vs;
+    const g = mod(o.s - c.s + half, len) - half, cv = c.vs - o.vs, apart = o.br !== c.br; // a car on another route is a gap on the board, not something to drive round
     if (g > 0 && g < a.gA) { a.gA = g; a.cA = o; } else if (g <= 0 && g > a.gB) { a.gB = g; a.cB = o; }
     if (o.human && !o.finished && g <= 0 && -g < a.gH) a.gH = -g;
     if (!o.finished) { const d2 = c.pos.distanceToSquared(o.pos); if (!aiSpare(o, race.time, mercy)) { if (d2 < a.dN) a.dN = d2; } else if (o.human && d2 < a.dH) a.dH = d2; } // nearest car a blast would hurt, nearest human it must not
-    if (!o.on) continue;
+    if (!o.on || apart) continue;
     let md = 0, u = 0;
     if (Math.abs(g) < 5.5) { md = 2; u = 1; }
     else if (g > 0) { const gH = Math.min(90, 14 + Math.max(cv, 0) * 2.2); if (g < gH) { md = 1; u = clamp(1 - (g - 8) / (gH - 8), .1, 1); } }
@@ -1930,7 +2172,7 @@ function aiPlan(c, a, i) {
   if (pk && !c.item && !c.finished) {
     let best = p.pick;
     for (let k = 0; k < pk.length; k++) {
-      const q = pk[k]; if (!q || q.on === false) continue; const qt = +q.th; if (qt !== qt || (!free && Math.abs(qt) > L)) continue;
+      const q = pk[k]; if (!q || q.on === false || q.br) continue; /* q.br: inside an alternate route, not on this surface */ const qt = +q.th; if (qt !== qt || (!free && Math.abs(qt) > L)) continue;
       const g = mod(q.s - c.s + half, len) - half; if (!(g >= 6 && g <= 12 + v * 1.3) || Math.abs(aiDel(qt, th, free)) * R > g * .22 + 2) continue;
       const d = Math.abs(aiDel(qt, pref, free)) * R; if (d < best) { best = d; aiCand[m] = qt; pkK = m; }
     }
@@ -2006,6 +2248,39 @@ function aiPlan(c, a, i) {
   }
 }
 
+/* ---- alternate routes (track.spurs) ----
+   Approaching a fork each driver decides once: take it or not. Odds rise with difficulty and with the driver's nerve, never below the speed
+   the route needs, and never again this race on a route that already threw the car back. A driver who takes it lines up on the mouth;
+   one who does not keeps the mouth and its rim clear. On the spur a small driver of its own holds the middle and goes round baffles. */
+const AI_RT = [.12, .3, .5], AI_SEE = [45, 80, 130]; // chance of taking a route, and how far ahead a baffle is seen, per difficulty
+function aiRoute(c, a, tT, R) {
+  const sps = track.spurs, len = track.len, lv = SD.cfg.difficulty === 0 ? 0 : SD.cfg.difficulty === 2 ? 2 : 1;
+  for (let k = 0; k < sps.length; k++) {
+    const sp = sps[k], g = mod(sp.a - c.s + len / 2, len) - len / 2; if (g < -4 || g > 230) { if (a.rtK === k && g < -4) a.rtK = -1; continue; }
+    if (a.rtK !== k) { a.rtK = k; a.rtGo = !c.finished && !(a.rtBad >> k & 1) && c.vs >= sp.need && Math.abs(c.th - sp.tha) * R < g * .14 + 2 && Math.random() < clamp(AI_RT[lv] * (.6 + .8 * a.p.aggr), 0, .8); } // not when slow, not when it is too far across to line up
+    if (a.rtGo) return g < 170 ? sp.tha : tT; // line up on the middle of the mouth
+    const edge = sp.ma + 3.2 / R, d = tT - sp.tha; return g < 120 && Math.abs(d) < edge ? sp.tha + (sp.tha > 0 ? -edge : edge) : tT; // pass on the main side of the rim
+  }
+  return tT;
+}
+SD.on('routeFail', (c, sp) => { if (c.ai) c.ai.rtBad |= 1 << sp.k; }); // thrown back to the fork: not that one again this race
+function aiSpur(c, a, dt) {
+  const sp = track.spurs[c.br - 1], inp = c.input, p = a.p, i = c.bi, v = Math.abs(c.vF), th = c.th, lv = SD.cfg.difficulty === 0 ? 0 : SD.cfg.difficulty === 2 ? 2 : 1;
+  const Ld = clamp(v * .45, 14, 55), iL = Math.min(sp.n, i + Math.round(Ld / sp.ds)), iS = Math.min(sp.n, i + Math.round(v * .09 / sp.ds)), R = sp.R[i], A = Math.min(sp.A[i], sp.A[iL]), free = A >= PI - .02;
+  let tT = 0, near = 1e9;
+  for (let k = 0; k < sp.blocks.length; k++) { const b = sp.blocks[k], g = b.u - c.bu; if (g < -2 || g > AI_SEE[lv] || g > near) continue; near = g; // a baffle in sight: round the nearer edge of it
+    tT = b.th + ((free ? aiWrap(th - b.th) : th - b.th) >= 0 ? 1 : -1) * (b.w + 3.5 / R); }
+  for (let k = 0; k < sp.pads.length; k++) { const b = sp.pads[k], g = b.u - c.bu; if (g > -4 && g < 90 && g < near) { near = g; tT = b.th; } } // or a speed pad, if that comes first
+  const bait = sp.def.bait; if (bait && !(c.item && c.item2) && bait[0] - c.bu > -4 && bait[0] - c.bu < Math.min(90, near)) tT = bait[1]; // the pickup inside, when there is a free slot for it
+  let e = free ? aiWrap(tT - th) : clamp(tT, -(A - 2 / R), A - 2 / R) - th;
+  const pm = lerp(.42, .2, clamp(v / 100, 0, 1)) * (1 + .25 * p.aggr), pd = clamp(e * R / Ld, -pm, pm);
+  aiU.crossVectors(sp.T[iS], sp.N[iS]); const s1 = Math.sin(th), c1 = Math.cos(th), kL = sp.K[iS].dot(sp.N[iS]) * s1 + sp.K[iS].dot(aiU) * c1;
+  aiU.crossVectors(sp.T[i], sp.N[i]); const gL = 30 * (sp.N[i].y * s1 + aiU.y * c1), ff = gL / (7 * Math.max(v, 20));
+  const rate = lerp(2.1, 1.05, clamp(v / 100, 0, 1)) * clamp(c.vF / 8, -1, 1);
+  inp.steer = clamp((p.kp * (pd + ff - c.psi) + c.vs * kL * (1 - ASSIST)) / (rate < 0 ? Math.min(rate, -.3) : Math.max(rate, .3)), -1, 1);
+  inp.gas = 1; inp.brake = 0; inp.boost = sp.open && c.boost > .1 && v < sp.need + 25; // a jump wants all the speed there is
+}
+
 SD.aiDrive = (c, dt) => {
   const a = c.ai || aiInit(c), p = a.p, inp = c.input, race = SD.race;
   if (!aiTk || aiTk.src !== track) aiBuild(track);
@@ -2020,12 +2295,13 @@ SD.aiDrive = (c, dt) => {
   // recovery: wrong way, stuck or crawling for 2 s
   if (race.time > 1.5 && (c.vs < 8 || Math.abs(c.psi) > 1.7)) { if ((a.stuck += dt) > 2) { a.stuck = 0; SD.respawn(c); a.off = c.th - aiPref(a, c.i); a.bOn = false; return; } }
   else if (a.stuck > 0) a.stuck = Math.max(0, a.stuck - 2 * dt);
+  if (c.br) { aiSpur(c, a, dt); return; }
   if ((aiTick + c.id) % AI_PLAN === 0) aiPlan(c, a, i);
 
   // lane keeping: aim at the planned lane one look-ahead further on, inside the lips and inside the arc that still has support
   const sp = Math.abs(c.vF), th = c.th, R = track.R[i], Ld = clamp(sp * .45, 14, 55), iL = (i + Math.round(Ld / tk.ds)) % n;
   const L = Math.min(tk.lim[i], tk.lim[iL]), free = L >= PI, v2 = sp * sp, grip = Math.min(GRIP_K * v2, GRIP_MAX);
-  let tT = aiBand(aiBand(aiPref(a, iL) + a.off, iL), i), e;
+  let tT = aiBand(aiBand(aiPref(a, iL) + a.off, iL), i), e; if (track.spurs.length) tT = aiRoute(c, a, tT, R);
   if (!tk.jump[i] && !tk.jump[iL]) {
     tT = aiSafe(tT, tk.gn[iL] + v2 * tk.kn[iL], -(tk.gb[iL] + v2 * tk.kb[iL]), grip, p.margin);
     tT = aiSafe(tT, tk.gn[i] + v2 * tk.kn[i], -(tk.gb[i] + v2 * tk.kb[i]), grip, p.margin);
@@ -2109,8 +2385,8 @@ const wpPN = 72, wpPk = SD.pickups = []; let wpSoft = new Uint8Array(1); // wpSo
 const wpLamp = new T3.InstancedMesh(new T3.OctahedronGeometry(1), new T3.MeshBasicMaterial({ color: new T3.Color(3.4, 1.7, .35) }), wpPN);
 const wpDock = new T3.InstancedMesh(new T3.RingGeometry(1.2, 1.55, 6), new T3.MeshBasicMaterial({ color: new T3.Color(.3, 2.2, 2.4), transparent: true, blending: T3.AdditiveBlending, depthWrite: false, side: T3.DoubleSide }), wpPN);
 for (const m of [wpLamp, wpDock]) { m.instanceMatrix.setUsage(T3.DynamicDrawUsage); m.frustumCulled = false; m.count = 0; scene.add(m); }
-function wpPickupAt(tr, s, th) {
-  const f = tr.at(s, wpFr), c = Math.cos(th), sn = Math.sin(th), p = { s, th, on: true, t: 0, pop: 1, ph: (s * .37 + th * 1.9) % 6.283, pos: V(), base: V(), n: V(), tn: f.t.clone(), lt: V() };
+function wpPickupAt(tr, s, th, sMain) { // tr is the main track or a spur (then s is metres along the spur and sMain where that falls on the main track)
+  const f = tr.at(s, wpFr), c = Math.cos(th), sn = Math.sin(th), p = { s: sMain === undefined ? s : sMain, br: sMain === undefined ? 0 : tr.k + 1, th, on: true, t: 0, pop: 1, ph: (s * .37 + th * 1.9) % 6.283, pos: V(), base: V(), n: V(), tn: f.t.clone(), lt: V() };
   p.n.copy(f.n).multiplyScalar(c).addScaledVector(f.b, -sn); p.lt.copy(f.n).multiplyScalar(sn).addScaledVector(f.b, c);
   tr.toWorld(s, th, 1.4, p.pos); tr.toWorld(s, th, .1, p.base); return p;
 }
@@ -2125,6 +2401,7 @@ function wpBuild(tr) { // deterministic per track: a row of 3 or 4 every 300 to 
     else { n = 3; th0 = PI - .5; dth = .5; } // ceiling arc
     for (let k = 0; k < n; k++) wpPk.push(wpPickupAt(tr, s, mod(th0 + k * dth + PI, 2 * PI) - PI));
   }
+  for (const sp of tr.spurs || []) { const b = sp.def.bait; if (b && wpPk.length < wpPN) wpPk.push(wpPickupAt(sp, b[0], b[1], sp.sOf(b[0]))); } // bait: one pickup inside each alternate route that asks for it
   wpLamp.count = wpDock.count = wpPk.length;
   // a car hit on the way into a loop keeps enough speed to finish it: mark every sample with steep or inverted floor in the next 260 m
   const look = Math.round(260 / tr.ds); wpSoft = new Uint8Array(tr.n); let run = 0;
@@ -2412,6 +2689,7 @@ function dsPlan(tr, floor, opt) { // opt: show (place the showpiece), want (coun
       if (A[j] > 2 || R[j] < 30) { c.copy(P[j]).addScaledVector(N[j], R[j]); const lim = R[j] + m; if (c.distanceToSquared(p) < lim * lim) return false; } // pipe or tight channel: keep clear of the whole tube
       else for (let k = -2; k <= 2; k++) if (tr.surf(j, A[j] * k / 2, 0, c).distanceToSquared(p) < m * m) return false; // wide shallow channel (a runway): nothing like a tube, measure to the surface itself
     }
+    for (const sp of tr.spurs || []) for (let j = 0; j <= sp.n; j += 2) if (c.copy(sp.P[j]).addScaledVector(sp.N[j], Math.min(sp.R[j], 8)).distanceToSquared(p) < (m + 6) * (m + 6)) return false; // alternate routes: keep clear of those too
     return true;
   };
   const sideClear = (i, sd) => {
@@ -2898,7 +3176,7 @@ function dsTriggers(D, dt) {
   for (const S of D.structs) { // a fast car scraping along the lip (within 2 m) takes out the marked brace
     if (S.st || !S.weak) continue;
     for (const c of SD.cars) {
-      if (!c.on || Math.abs(c.vs) < 38 || c.th * S.weak.sg < S.A - 2 / track.R[S.i]) continue; const g = mod(S.s - c.s + len / 2, len) - len / 2; if (Math.abs(g) > 3.2) continue;
+      if (!c.on || c.br || Math.abs(c.vs) < 38 || c.th * S.weak.sg < S.A - 2 / track.R[S.i]) continue; const g = mod(S.s - c.s + len / 2, len) - len / 2; if (Math.abs(g) > 3.2) continue;
       c.vs *= .8; c.drag = Math.max(c.drag, .3); c.scrape = Math.max(c.scrape, 30); dsCollapse(S, null); break;
     }
   }
@@ -3497,7 +3775,7 @@ SD.on('raceSetup', () => { for (const h of uiHuds) uiHudReset(h); for (const c o
 
 /* minimap: the centreline seen from above (x right, z down). Outline is cached per HUD, dots are redrawn about 20 times a second. */
 SD.on('track', tr => {
-  let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9; for (const p of tr.P) { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); z0 = Math.min(z0, p.z); z1 = Math.max(z1, p.z); }
+  let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9; for (const p of tr.P.concat(...(tr.spurs || []).map(sp => sp.P))) { x0 = Math.min(x0, p.x); x1 = Math.max(x1, p.x); z0 = Math.min(z0, p.z); z1 = Math.max(z1, p.z); }
   const dx = Math.max(1, x1 - x0), dz = Math.max(1, z1 - z0), asp = clamp(dx / dz, .6, 2), area = 76; // area in em squared
   uiMap = { x0, z0, dx, dz, w: Math.sqrt(area * asp), h: Math.sqrt(area / asp) }; uiGen++;
   uiInfo();
@@ -3514,6 +3792,8 @@ function uiMapBuild(h, px) {
   run(null, 'rgba(4,7,9,.62)', Math.max(4, .46 * u));                  // dark bed so the line reads over a bright scene
   run(false, 'rgba(213,226,228,.5)', Math.max(1.5, .13 * u));          // closed pipe: thin
   run(true, 'rgba(213,226,228,.95)', Math.max(2, .2 * u));             // open channel: heavy
+  for (const sp of track.spurs || []) { g.strokeStyle = 'rgba(255,154,46,.95)'; g.lineWidth = Math.max(1.5, .13 * u); g.setLineDash([.3 * u, .28 * u]); g.beginPath(); // alternate routes: dashed amber
+    for (let i = 0; i <= sp.n; i++) if (sp.A[i] > .01) g.lineTo(sp.P[i].x * s + ox, sp.P[i].z * s + oz); else g.moveTo(sp.P[i].x * s + ox, sp.P[i].z * s + oz); g.stroke(); g.setLineDash([]); }
   const tx = track.T[0].x, tz = track.T[0].z, tl = Math.hypot(tx, tz) || 1, k = .42 * u / tl; // start line tick, square to the track
   g.strokeStyle = '#ff9a2e'; g.lineWidth = Math.max(2, .2 * u); g.lineCap = 'butt'; g.beginPath(); g.moveTo(P[0].x * s + ox - tz * k, P[0].z * s + oz + tx * k); g.lineTo(P[0].x * s + ox + tz * k, P[0].z * s + oz - tx * k); g.stroke();
   h.map = { bg, g: el.getContext('2d'), W, H, s, ox, oz, u };
