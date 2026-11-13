@@ -267,7 +267,7 @@ body { background: var(--ink); color: var(--mist); overflow: hidden; font-family
     <div class="m-title">
       <div class="m-grid">
         <div class="m-head">
-          <div class="m-eyebrow"><b>PROTOTYPE 0.5</b><span id="m-info">Outfall 9</span></div>
+          <div class="m-eyebrow"><b>BUILD 0.6</b><span id="m-info">Outfall 9</span></div>
           <div class="m-hazard"></div>
           <h1 class="m-word">STORMDRAIN</h1>
           <p class="m-premise">The flood tunnels under the drowned city run dry for six hours a night. Hold your speed and the ceiling is road.</p>
@@ -334,10 +334,9 @@ const scene = new T3.Scene(), FOG = new T3.Color(0x0a1519), FLASH = new T3.Color
 scene.background = FOG.clone(); scene.fog = new T3.FogExp2(FOG.getHex(), .0014);
 const hemi = new T3.HemisphereLight(0x6d94a6, 0x141a1e, 1.15); scene.add(hemi);
 const moon = new T3.DirectionalLight(0x8fb4ff, .95); moon.position.set(-.4, 1, .3); scene.add(moon);
-// per-track environment: a track def may carry `env` overriding any of these (the night storm is the default)
-const ENV0 = { sky: 0x0a1519, fogD: .0014, hemiSky: 0x6d94a6, hemiGround: 0x141a1e, hemiI: 1.15, sunCol: 0x8fb4ff, sunI: .95, sunDir: [-.4, 1, .3], rain: 1, flash: 1, exposure: 1.1, bloom: .9 };
-SD.applyEnv = e => { e = SD.env = { ...ENV0, ...e }; FOG.setHex(e.sky); scene.fog.density = e.fogD; hemi.color.setHex(e.hemiSky); hemi.groundColor.setHex(e.hemiGround); moon.color.setHex(e.sunCol); moon.intensity = e.sunI; moon.position.set(...e.sunDir); };
-SD.applyEnv(); SD.on('track', t => SD.applyEnv(t.def.env));
+// per-track look: colours come from `def.theme` (applied by tkTheme in 10-track.js). A theme may also carry these, which the main loop reads every frame.
+const ENV0 = { hemiI: 1.15, rain: 1, storm: 1, exposure: 1.1, bloom: .9 };
+SD.env = ENV0; SD.on('track', t => { SD.env = { ...ENV0, ...t.def.theme }; });
 
 function canvasTex(w, h, draw) { const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h); const t = new T3.CanvasTexture(c); t.wrapS = t.wrapT = T3.RepeatWrapping; t.anisotropy = 8; return t; }
 let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
@@ -361,7 +360,8 @@ const glow = canvasTex(512, 1024, (g, w, h) => {
 glow.encoding = T3.sRGBEncoding;
 
 /* ================= track =================
-   Centreline spline with parallel-transport frames. Cross-section is a circular arc of radius R spanning
+   Centreline spline with a frame at every sample: parallel transport by default (needed for vertical loops), or world-up
+   with optional bank when def.upright is set. Cross-section is a circular arc of radius R spanning
    angle -A..A around the bottom (A = PI is a closed tube). Cars live in track space: s along, th around. */
 function buildTrack(def) {
   const raw = def.pts;
@@ -371,18 +371,23 @@ function buildTrack(def) {
   const P = curve.getSpacedPoints(n).slice(0, n), T = [], N = [], K = [], R = new Float32Array(n), A = new Float32Array(n), sect = new Uint8Array(n);
   for (let i = 0; i < n; i++) T[i] = P[(i + 1) % n].clone().sub(P[(i - 1 + n) % n]).normalize();
   const perp = (v, t) => v.addScaledVector(t, -v.dot(t)).normalize();
-  N[0] = perp(V(0, 1, 0), T[0]);
-  for (let i = 1; i < n; i++) N[i] = perp(N[i - 1].clone(), T[i]);
-  const back = perp(N[n - 1].clone(), T[0]), twist = Math.atan2(T[0].dot(V().crossVectors(back, N[0])), back.dot(N[0]));
-  for (let i = 0; i < n; i++) N[i].applyAxisAngle(T[i], twist * i / n);
+  if (def.upright) for (let i = 0; i < n; i++) N[i] = perp(V(0, 1, 0), T[i]); // no loops on this circuit: world up keeps every open channel level (bank is added below)
+  else {
+    N[0] = perp(V(0, 1, 0), T[0]);
+    for (let i = 1; i < n; i++) N[i] = perp(N[i - 1].clone(), T[i]);
+    const back = perp(N[n - 1].clone(), T[0]), twist = Math.atan2(T[0].dot(V().crossVectors(back, N[0])), back.dot(N[0]));
+    for (let i = 0; i < n; i++) N[i].applyAxisAngle(T[i], twist * i / n);
+  }
   for (let i = 0; i < n; i++) K[i] = T[(i + 1) % n].clone().sub(T[(i - 1 + n) % n]).multiplyScalar(.5 / ds);
   // profile keys at the sample nearest each control point
   const at0 = raw.map(c => { const p = V(c[0], c[1], c[2]); let b = 0, bd = 1e9; for (let i = 0; i < n; i++) { const d = P[i].distanceToSquared(p); if (d < bd) { bd = d; b = i; } } return b; });
   const names = []; let cur = 0;
   raw.forEach((c, k) => {
-    if (c[5]) { names.push([c[5], c[6]]); cur = names.length - 1; }
+    const again = k > 0 && c[5] === raw[0][5]; // naming a late point after the first section hands the run-in to the start line back to it
+    if (again) cur = 0; else if (c[5]) { names.push([c[5], c[6]]); cur = names.length - 1; }
     const c2 = raw[(k + 1) % raw.length], i0 = at0[k]; let i1 = at0[(k + 1) % raw.length]; if (i1 <= i0) i1 += n;
-    for (let i = i0; i < i1; i++) { let f = (i - i0) / (i1 - i0); f = f * f * (3 - 2 * f); R[i % n] = lerp(c[3], c2[3], f); A[i % n] = lerp(c[4], c2[4], f); sect[i % n] = cur; }
+    for (let i = i0; i < i1; i++) { let f = (i - i0) / (i1 - i0); f = f * f * (3 - 2 * f); R[i % n] = lerp(c[3], c2[3], f); A[i % n] = lerp(c[4], c2[4], f); sect[i % n] = cur; if (c[7] || c2[7]) N[i % n].applyAxisAngle(T[i % n], lerp(c[7] || 0, c2[7] || 0, f)); }
+    if (c[5] && !again) names[cur].i = i0 % n; // first sample of each section
   });
   const mk = () => ({ p: V(), t: V(), n: V(), b: V(), k: V(), R: 0, A: 0, i: 0 });
   function at(s, o) {
@@ -408,13 +413,108 @@ function buildTrack(def) {
   return { def, len, n, ds, P, T, N, K, R, A, sect, names, at, surf, mk, toWorld, locate };
 }
 
+/* track definitions: pts are [x, y, z, R, A, name?, note?, bank?]. R = cross-section radius, A = half-angle of surface (PI = closed pipe),
+   bank = roll in radians, positive leans the channel to the right (upright circuits only).
+   Optional per-def fields: upright (world-up frames instead of parallel transport: only for circuits with no loops),
+   theme (fog, lightning, light tints, skyline, landmarks: see tkTheme), pads ([section, metres in, th, count, gap, th step]),
+   spiral ([section, metres per turn]: tunnel light lines corkscrew), tower ([x, z, r, top]: concrete shaft landmark). */
+SD.trackDefs.push({ id: 'outfall9', name: 'OUTFALL 9', pts: (() => {
+  const raw = [
+    [0, 0, 0, 16, 1.15, 'HEADWORKS', 'Open channel'], [250, 0, 0, 16, 1.15],
+    [480, -6, 30, 12, PI, 'INTERCEPTOR TUNNEL', 'Closed pipe · ceiling is road'], [650, -18, 140, 11, PI], [700, -30, 330, 11, PI], [640, -30, 520, 12, PI],
+    [500, -22, 625, 15, 1.0, 'THE SIPHON', 'Vertical loop · 120 m'], [370, -22, 640, 14, .95]];
+  for (let k = 0; k <= 8; k++) { const a = k * PI / 4; raw.push([250 - 60 * Math.sin(a), -22 + 60 * (1 - Math.cos(a)), 640 + 5 * k, 14, .95]); }
+  raw.push([130, -22, 680, 14, .95], [-150, -22, 700, 16, 1.15, 'LOW SPILLWAY', 'Open channel'], [-380, -10, 640, 16, 1.15],
+    [-520, 10, 480, 12, PI, 'RISER', 'Closed pipe · climbing'], [-540, 25, 280, 11, PI],
+    [-460, 32, 100, 14, 1.2, 'OUTFALL DROP', 'Open channel · crest'], [-300, 10, 10, 16, 1.15], [-150, 1, -4, 16, 1.15]);
+  return raw; })(),
+  pads: [[0, 190, .9], [1, 300, PI, 3, 150], [1, 375, -2.1], [3, 150, -.9], [4, 190, 2.2], [4, 290, PI], [4, 390, -2.2]],
+  theme: { fog: 0x0a1519, flash: 0x5d7f96, sky: 0x6d94a6, ground: 0x141a1e, moon: 0x8fb4ff, moonI: .95, moonDir: [-.4, 1, .3], density: .0014,
+    city: { n: 240, x: 80, z: 350, r0: 900, r1: 1800, sq: .8, h: 520, a0: 0, a1: 2 * PI, lit: .22, win: ['#ffb45a', '#7fe9ee', '#e6f2f4'] },
+    marks: [['gates', 60, -300, 0], ['stacks', 1010, 150, 1.3], ['mast', -150, 390], ['mast', 320, 930], ['tank', 40, 300], ['tank', 190, 360]] } });
 
+/* PENSTOCK 4: starts high, corkscrews down a closed pipe around the drop shaft, jumps the weir, sweeps a banked bowl, then climbs back.
+   No loops, so frames stay upright and the bowl can bank. */
+SD.trackDefs.push({ id: 'penstock4', name: 'PENSTOCK 4', upright: true, pts: (() => {
+  const O = 1.15, W = 1.2, B = 1.65, S = 2.62, raw = [ // S: slot roof, just past the 2.6 that counts as open channel, so no scenery is planted on its high lips
+    [0, 48, 0, 16, O, 'FOREBAY', 'Open channel'], [250, 48, 0, 16, O, 'VORTEX DROP', 'Closed pipe · 540 degree descent'], [330, 48, 0, 11, PI]];
+  for (let k = 1; k <= 18; k++) { const a = k * PI / 6; raw.push([330 + 95 * Math.sin(a), 48 - 4.5 * k, 95 - 95 * Math.cos(a), 11, PI]); } // 1.5 turns, 54 m apart
+  raw.push([255, -38.5, 190, 13, PI, 'THE WEIR', 'Open channel · launch crest'], [170, -41, 190, 18, W], [100, -40.5, 190, 18, W], [40, -33, 190, 18, W],
+    [-20, -24.6, 190, 18, W], [-58, -19.3, 190, 18, W], [-70, -18.2, 190, 18, W], [-82, -19.3, 190, 18, W], [-150, -28.8, 190, 18, W], [-210, -37.2, 190, 18, W],
+    [-270, -44, 190, 18, W, 'STILLING BASIN', 'Banked bowl · ride the high wall', -.12], [-320, -46.5, 190, 18, 1.4, 0, 0, -.28]);
+  for (let k = 1; k <= 5; k++) { const a = k * PI / 6; raw.push([-320 - 110 * Math.sin(a), -46.5 - 2.5 * Math.sin(a), 300 - 110 * Math.cos(a), 18, B, 0, 0, -.42]); }
+  raw.push([-320, -46.5, 410, 18, B, 0, 0, -.25]);
+  [-250, -170, -60, 60, 180, 290, 390].forEach((x, k) => { const u = (x + 320) / 710; raw.push([x, -46.5 + 76.5 * u, 410 + 15 * (1 - Math.cos(2 * PI * u)), k ? 12 : 16, k ? PI : B, k ? 0 : 'RISING MAIN', k ? 0 : 'Closed pipe · climbing']); });
+  for (let k = 1; k <= 3; k++) { const a = k * PI / 6; raw.push([390 + 120 * Math.sin(a), 30 + 10 * k / 3, 290 + 120 * Math.cos(a), k > 1 ? 14 : 12, k > 1 ? S : PI, k > 1 ? 0 : 'SURGE GALLERY', k > 1 ? 0 : 'Slot roof · long sweep']); }
+  raw.push([510, 45.3, 180, 14, S], [510, 50.6, 70, 14, S], [510, 56, -40, 14, S]);
+  for (let k = 1; k <= 3; k++) { const a = k * PI / 6; raw.push([390 + 120 * Math.cos(a), 56, -40 - 120 * Math.sin(a), k > 2 ? 10.5 : 14, k > 2 ? PI : S, k === 2 ? 'SCOUR MAIN' : 0, k === 2 ? 'Closed pipe · follow the spiral' : 0]); }
+  for (const x of [270, 150, 30, -90, -180]) raw.push([x, 48 + 8 * (x + 180) / 570, -160, 10.5, PI]);
+  for (let k = 1; k <= 8; k++) { const a = k * PI / 8; raw.push([-180 - 80 * Math.sin(a), 48, -80 - 80 * Math.cos(a), 12, PI]); }
+  raw.push([-100, 48, 0, 16, O, 'FOREBAY']);
+  return raw; })(),
+  pads: [[0, 150, -.9], [0, 200, .9], [1, 240, PI, 3, 200], [1, 340, -2.2, 3, 200], [2, 150, .98], [2, 150, -.98], [3, 110, 1.35, 3, 85], [4, 170, PI, 4, 140], [5, 200, 2.05], [5, 320, -2.05], [5, 440, 2.05], [6, 90, PI / 2 + 90 * PI / 120, 9, 60, PI / 2]],
+  spiral: [6, 240], tower: [330, 95, 34, 86],
+  theme: { fog: 0x110d1b, flash: 0x9079d6, sky: 0x8a7cb8, ground: 0x1c1512, moon: 0xffa869, moonI: .85, moonDir: [-.6, .5, .25], density: .0012,
+    city: { n: 170, x: 40, z: 140, r0: 800, r1: 1600, sq: 1, h: 640, a0: -1.25, a1: 1.7, lit: .3, win: ['#ff6a4d', '#c9a0ff', '#ffd9a0'] },
+    marks: [['dam', 40, 140, 2.25, 880, 4.05, 250], ['stacks', 760, -250, 2.2], ['mast', 650, 530], ['mast', -340, -430], ['tank', 50, -430], ['tank', 200, -480]] } });
+
+/* per-track mood: FOG, FLASH, hemi and moon are shared (00-core.js) and mutated here; the frame loop reads them every view */
+function tkTheme(th) {
+  FOG.setHex(th.fog); FLASH.setHex(th.flash); hemi.color.setHex(th.sky); hemi.groundColor.setHex(th.ground);
+  moon.color.setHex(th.moon); moon.intensity = th.moonI; moon.position.set(th.moonDir[0], th.moonDir[1], th.moonDir[2]); scene.fog.density = th.density;
+}
+SD.loadTrack = i => {
+  const def = SD.trackDefs[i]; if (!def.built) { def.built = buildTrack(def); def.built.group = buildWorld(def.built); }
+  if (track) scene.remove(track.group); track = SD.track = def.built; scene.add(track.group); tkTheme(def.theme || SD.trackDefs[0].theme);
+  SD.cfg.track = i; SD.hazards.length = 0; SD.emit('track', track); return track;
+};
+/* ================= world: tunnel mesh, dressing, signage, landmarks, speed pads =================
+   Built once per track and cached on the def. Everything static is instanced or merged: the whole world is about a dozen draw calls.
+   Open channel (A < 2.6) keeps a clear zone from 3 m to 40 m outside both lips for the destructible scenery module:
+   only lip-mounted things (lamps, gantry legs, boards) sit closer, everything else is under the channel, on closed pipe, or far away. */
+const tkBox = new T3.BoxGeometry(1, 1, 1), tkCyl = new T3.CylinderGeometry(1, 1, 1, 14), tkYup = V(0, 1, 0);
+const tkDark = new T3.MeshStandardMaterial({ color: 0x1b2226, roughness: .7, metalness: .3 }), tkGlow = new T3.MeshBasicMaterial();
+const tkBeacon = new T3.MeshBasicMaterial({ color: new T3.Color(3.4, .5, .35) });
+const tkHOT = [new T3.Color(.3, 2.6, 2.8), new T3.Color(3.2, 1.5, .3), new T3.Color(3.4, .55, .4), new T3.Color(1.5, 1.7, 1.7), new T3.Color(.1, .75, .8), new T3.Color(1.1, .5, .1)];
+const tkPadTex = canvasTex(64, 64, (g, w, h) => {
+  g.fillStyle = '#000'; g.fillRect(0, 0, w, h); g.fillStyle = '#fff'; g.fillRect(0, 0, 4, h); g.fillRect(w - 4, 0, 4, h);
+  g.strokeStyle = '#fff'; g.lineWidth = 9; g.lineJoin = 'miter'; g.beginPath(); g.moveTo(10, 46); g.lineTo(32, 16); g.lineTo(54, 46); g.stroke();
+});
+const tkPadMat = new T3.MeshBasicMaterial({ map: tkPadTex, color: new T3.Color(2.6, 1.7, .35), transparent: true, blending: T3.AdditiveBlending, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+const tkWrap = a => mod(a + PI, 2 * PI) - PI;
+const TK_STENCIL = '"Saira Stencil One", Impact, sans-serif', TK_MONO = '"Share Tech Mono", monospace';
+// sign atlas tiles in pixels [x, y, w, h] on a 1024 square: lap gate banner, one tile per section name, chevrons, flat swatches (cyan, sodium, paint)
+const TK_BANNER = [0, 0, 1024, 200], TK_CHEV = [0, 768, 384, 128], TK_SW = [[20, 950, 8, 8], [100, 950, 8, 8], [180, 950, 8, 8]], tkSectTile = k => [(k % 2) * 512, 208 + (k >> 1) * 136, 512, 128];
+function tkDrawAtlas(g, track) {
+  const def = track.def; g.clearRect(0, 0, 1024, 1024); g.textBaseline = 'middle';
+  g.fillStyle = '#070a0c'; g.fillRect(0, 0, 1024, 200); g.save(); g.beginPath(); g.rect(0, 0, 1024, 200); g.clip(); g.fillStyle = '#ff9a2e';
+  for (const x0 of [0, 884]) for (let x = x0 - 60; x < x0 + 150; x += 56) { g.beginPath(); g.moveTo(x, 200); g.lineTo(x + 70, 0); g.lineTo(x + 98, 0); g.lineTo(x + 28, 200); g.fill(); }
+  g.fillStyle = '#070a0c'; g.fillRect(140, 0, 744, 200); g.restore(); g.fillStyle = '#35e0e6'; g.fillRect(140, 0, 6, 200); g.fillRect(878, 0, 6, 200);
+  g.textAlign = 'center'; g.fillStyle = '#d5e2e4'; g.font = '400 112px ' + TK_STENCIL; g.fillText(def.name, 512, 82, 700);
+  g.fillStyle = '#35e0e6'; g.font = '25px ' + TK_MONO; g.fillText('LAP GATE · ' + (track.len / 1000).toFixed(2) + ' KM · FLOOD CONTROL CIRCUIT ' + (SD.trackDefs.indexOf(def) + 1), 512, 164, 700);
+  g.textAlign = 'left';
+  track.names.forEach((nm, k) => { const t = tkSectTile(k); g.fillStyle = '#ff9a2e'; g.fillRect(t[0] + 6, t[1] + 8, 10, 112);
+    g.fillStyle = '#d5e2e4'; g.font = '400 66px ' + TK_STENCIL; g.fillText(nm[0], t[0] + 30, t[1] + 46, 470);
+    g.fillStyle = '#35e0e6'; g.font = '24px ' + TK_MONO; g.fillText((nm[1] || '').toUpperCase(), t[0] + 32, t[1] + 102, 470); });
+  g.fillStyle = '#ff9a2e'; for (let k = 0; k < 3; k++) { const x = 14 + k * 124, y = 768; g.beginPath(); g.moveTo(x, y + 8); g.lineTo(x + 44, y + 8); g.lineTo(x + 100, y + 64); g.lineTo(x + 44, y + 120); g.lineTo(x, y + 120); g.lineTo(x + 56, y + 64); g.fill(); }
+  ['#35e0e6', '#ff9a2e', '#a9b7b9'].forEach((c, k) => { g.fillStyle = c; g.fillRect(k * 80, 920, 64, 64); });
+}
+
+function tkMakePads(track) { // def.pads rows [section, metres in, th, count, gap, th step] become track.pads [{s, th, r, len, i}]
+  const out = [], { len, ds, n, R, A, names } = track;
+  for (const d of track.def.pads || []) for (let k = 0; k < (d[3] || 1); k++) {
+    const s = mod(names[d[0]].i * ds + d[1] + k * (d[4] || 0), len), i = Math.floor(s / ds) % n, r = 3.2, full = A[i] >= PI - .02;
+    let th = d[2] + k * (d[5] || 0); th = full ? tkWrap(th) : clamp(th, -A[i] + r / R[i] + .02, A[i] - r / R[i] - .02);
+    out.push({ s, th, r, len: 14, i });
+  }
+  return out;
+}
 
 function buildWorld(track) {
-  const grp = new T3.Group();
-  const { n, P, T, N, R, A, len } = track, M = 36, rows = n + 1, cols = M + 1;
+  const grp = new T3.Group(), def = track.def, theme = def.theme || SD.trackDefs[0].theme;
+  const { n, P, T, N, K, R, A, len, ds, sect, names } = track, M = 36, rows = n + 1, cols = M + 1;
   const pos = new Float32Array(rows * cols * 3), nor = new Float32Array(rows * cols * 3), uv = new Float32Array(rows * cols * 2), idx = new Uint32Array(n * M * 6);
-  const vT = Math.round(len / 40), b = V(), p = V();
+  const vT = Math.round(len / 40), b = V(), p = V(), p2 = V(), tmp = V();
   for (let r = 0; r < rows; r++) {
     const i = r % n; b.crossVectors(T[i], N[i]);
     for (let j = 0; j <= M; j++) {
@@ -428,49 +528,187 @@ function buildWorld(track) {
   const geo = new T3.BufferGeometry();
   geo.setAttribute('position', new T3.BufferAttribute(pos, 3)); geo.setAttribute('normal', new T3.BufferAttribute(nor, 3)); geo.setAttribute('uv', new T3.BufferAttribute(uv, 2)); geo.setIndex(new T3.BufferAttribute(idx, 1));
   grp.add(new T3.Mesh(geo, new T3.MeshStandardMaterial({ map: concrete, emissiveMap: glow, emissive: 0xffffff, emissiveIntensity: 1.5, roughness: .4, metalness: .15, side: T3.DoubleSide })));
+  const closed = i => A[mod(i, n)] > 3.1, open = i => A[mod(i, n)] < 2.6;
 
-  // lip rails on open channel: cyan on the left, sodium on the right
+  /* ---- lip rails on open channel: cyan on the left, sodium on the right ---- */
   const rp = [], rc = [], q = [V(), V(), V(), V()], cols2 = [[.35, 2.6, 2.8], [3, 1.5, .3]];
+  const vq = col => { for (const k of [0, 2, 1, 1, 2, 3]) { rp.push(q[k].x, q[k].y, q[k].z); rc.push(col[0], col[1], col[2]); } };
   for (let i = 0; i < n; i++) {
-    const j = (i + 1) % n; if (A[i] > 3 || A[j] > 3) continue;
-    for (let sd = 0; sd < 2; sd++) {
-      const sg = sd ? 1 : -1; track.surf(i, sg * A[i], 0, q[0]); track.surf(i, sg * A[i], .9, q[1]); track.surf(j, sg * A[j], 0, q[2]); track.surf(j, sg * A[j], .9, q[3]);
-      for (const k of [0, 2, 1, 1, 2, 3]) { rp.push(q[k].x, q[k].y, q[k].z); rc.push(...cols2[sd]); }
+    const j = (i + 1) % n;
+    if (A[i] <= 3 && A[j] <= 3) for (let sd = 0; sd < 2; sd++) {
+      const sg = sd ? 1 : -1; track.surf(i, sg * A[i], 0, q[0]); track.surf(i, sg * A[i], .9, q[1]); track.surf(j, sg * A[j], 0, q[2]); track.surf(j, sg * A[j], .9, q[3]); vq(cols2[sd]);
     }
   }
   const rg = new T3.BufferGeometry(); rg.setAttribute('position', new T3.Float32BufferAttribute(rp, 3)); rg.setAttribute('color', new T3.Float32BufferAttribute(rc, 3));
   grp.add(new T3.Mesh(rg, new T3.MeshBasicMaterial({ vertexColors: true, side: T3.DoubleSide })));
 
-  // instanced dressing
-  const o = new T3.Object3D(), m4 = new T3.Matrix4(), rings = [], posts = [], heads = [], pyl = [];
-  const put = (list, px, basis, sx, sy, sz, col) => { o.position.copy(px); o.quaternion.setFromRotationMatrix(basis); o.scale.set(sx, sy, sz); o.updateMatrix(); list.push([o.matrix.clone(), col]); };
+  /* ---- instanced dressing: lists of [matrix, colour index] ---- */
+  const o = new T3.Object3D(), m4 = new T3.Matrix4(), dk = [], hot = [], cy = [], rings = [], collars = [], bcn = [], lamps = [];
+  const push = (list, col) => { o.updateMatrix(); list.push([o.matrix.clone(), col || 0]); };
+  const frm = i => { b.crossVectors(T[i], N[i]); m4.makeBasis(tmp.copy(b).negate(), N[i], T[i]); return m4; }; // right-handed basis: x = left, y = surface up, z = along. Sets b (right) too
+  const local = (i, x, y, z, out) => out.copy(P[i]).addScaledVector(b, x).addScaledVector(N[i], y).addScaledVector(T[i], z); // needs frm(i) first
+  const put = (list, px, basis, sx, sy, sz, col) => { o.position.copy(px); o.quaternion.setFromRotationMatrix(basis); o.scale.set(sx, sy, sz); push(list, col); };
+  const beam = (list, a, c, w, h, upv, col) => { o.position.copy(a).add(c).multiplyScalar(.5); o.up.copy(upv); o.lookAt(c); o.scale.set(w, h, a.distanceTo(c)); push(list, col); }; // box from a to c
+  const rod = (a, c, r) => { o.position.copy(a).add(c).multiplyScalar(.5); tmp.subVectors(c, a); const l = tmp.length(); o.quaternion.setFromUnitVectors(tkYup, tmp.divideScalar(l)); o.scale.set(r, l, r); push(cy); }; // cylinder from a to c
+  const slab = (list, x, y0, y1, z, sx, sz, rotY, col) => { o.position.set(x, (y0 + y1) / 2, z); o.rotation.set(0, rotY || 0, 0); o.scale.set(sx, y1 - y0, sz); push(list, col); }; // world-axis box standing on y0
+  const hring = (x, y, z, r, col) => { o.position.set(x, y, z); o.rotation.set(PI / 2, 0, 0); o.scale.set(r, r, r); push(rings, col); };
+
+  /* ---- signs and surface paint: quads into one atlas-mapped, single-sided mesh. Boards face their reader; paint faces the inside of the
+     pipe, so nothing shows through the wall when a closed pipe is seen from outside. ---- */
+  const sgp = [], sgu = [], ux = V(), sc = V(), sgc = V();
+  const suv = (t, u, v) => sgu.push((t[0] + t[2] * u) / 1024, 1 - (t[1] + t[3] * (1 - v)) / 1024);
+  const sign = (c, rx, upv, w, h, t, mir) => { // flat board centred on c, read with rx to the right; mir mirrors the image
+    sgc.copy(c); for (const e of [[-1, -1], [1, -1], [-1, 1], [1, -1], [1, 1], [-1, 1]]) { p.copy(sgc).addScaledVector(rx, e[0] * w / 2).addScaledVector(upv, e[1] * h / 2); sgp.push(p.x, p.y, p.z); suv(t, mir ? (1 - e[0]) / 2 : (e[0] + 1) / 2, (e[1] + 1) / 2); }
+  };
+  const decal = (s0, th0, lenS, wid, t, dir) => { // curved decal hugging the surface: reads along dir * T, top of the image towards the ceiling
+    const nu = Math.max(2, Math.round(lenS / 3)), nv = 3, i = Math.floor(mod(s0, len) / ds) % n, sg = Math.sign(th0) || 1, dth = wid / R[i];
+    const pt = (u, v) => { track.toWorld(s0 + (u - .5) * lenS * dir, th0 + sg * (v - .5) * dth, .07, p); sgp.push(p.x, p.y, p.z); suv(t, u, v); };
+    for (let a = 0; a < nu; a++) for (let c = 0; c < nv; c++) { const u0 = a / nu, u1 = (a + 1) / nu, v0 = c / nv, v1 = (c + 1) / nv;
+      if (sg * dir > 0) { pt(u0, v0); pt(u0, v1); pt(u1, v0); pt(u1, v0); pt(u0, v1); pt(u1, v1); } else { pt(u0, v0); pt(u1, v0); pt(u0, v1); pt(u1, v0); pt(u1, v1); pt(u0, v1); } }
+  };
+  const paint = k => { for (const e of [0, 1, 2, 2, 1, 3]) { sgp.push(q[e].x, q[e].y, q[e].z); suv(TK_SW[k], .5, .5); } }; // q = [near low th, near high th, far low th, far high th]
+  // closed pipe carries the two rail colours on as dashed guide lines at mid wall; on spiral sections they corkscrew
+  const spin = i => def.spiral && sect[i] === def.spiral[0] ? mod(i - names[sect[i]].i, n) * ds * 2 * PI / def.spiral[1] : 0;
   for (let i = 0; i < n; i++) {
-    b.crossVectors(T[i], N[i]); m4.makeBasis(b, N[i], T[i]);
-    if (i % 16 === 0 && A[i] > 3.1) put(rings, p.copy(P[i]).addScaledVector(N[i], R[i]), m4, R[i] - .12, R[i] - .12, 1, (i / 16) % 3 ? 0 : 1);
-    if (i % 16 === 8 && A[i] < 2.2) for (const sg of [-1, 1]) {
-      track.surf(i, sg * A[i], 0, p); put(posts, p.clone().addScaledVector(N[i], 4), m4, .4, 8, .4, 0);
-      put(heads, p.clone().addScaledVector(N[i], 8).addScaledVector(b, -sg * 1.4), m4, 3.2, .3, .7, sg < 0 ? 0 : 1);
-    }
-    if (i % 20 === 0 && N[i].y > .85 && P[i].y > -62) { const h = P[i].y + 69.5; put(pyl, p.set(P[i].x, P[i].y - .5 - h / 2, P[i].z), m4.identity(), 5, h, 5, 0); }
+    const j = (i + 1) % n; if (!closed(i) || !closed(j)) continue;
+    const s0 = spin(i), s1 = s0 + (spin(j) > s0 ? spin(j) - s0 : 0), w = (s0 ? .3 : .16) / R[i]; if (!(s0 ? i % 8 < 6 : i % 6 < 3)) continue;
+    for (const sg of [-1, 1]) { const a0 = sg * PI / 2 + s0, a1 = sg * PI / 2 + s1; track.surf(i, a0 - w, .05, q[0]); track.surf(i, a0 + w, .05, q[1]); track.surf(j, a1 - w, .05, q[2]); track.surf(j, a1 + w, .05, q[3]); paint(sg < 0 ? 0 : 1); }
   }
-  const HOT = [new T3.Color(.3, 2.6, 2.8), new T3.Color(3.2, 1.5, .3)];
-  const inst = (g, mat, list, colored) => { const m = new T3.InstancedMesh(g, mat, list.length); list.forEach((e, i) => { m.setMatrixAt(i, e[0]); if (colored) m.setColorAt(i, HOT[e[1]]); }); m.frustumCulled = false; grp.add(m); };
-  const box = new T3.BoxGeometry(1, 1, 1), dark = new T3.MeshStandardMaterial({ color: 0x1b2226, roughness: .7, metalness: .3 });
-  inst(new T3.TorusGeometry(1, .016, 6, 56), new T3.MeshBasicMaterial(), rings, true);
-  inst(box, dark, posts); inst(box, new T3.MeshBasicMaterial(), heads, true); inst(box, dark, pyl);
+  for (let r = 0; r < 2; r++) for (let c = 0; c < 14; c++) if ((r + c) % 2 === 0) { // start line
+    const a0 = -A[0] + 2 * A[0] * c / 14, a1 = a0 + 2 * A[0] / 14, s0 = (r - 1) * 1.6;
+    track.toWorld(s0, a0, .06, q[0]); track.toWorld(s0, a1, .06, q[1]); track.toWorld(s0 + 1.6, a0, .06, q[2]); track.toWorld(s0 + 1.6, a1, .06, q[3]); paint(2);
+  }
+  const lipH = i => R[i] * (1 - Math.cos(A[i])), lipX = i => R[i] * Math.sin(A[i]);
+  // a frame over the channel standing on both lips: returns the beam height above the channel floor
+  const bridge = (i, rise, leg, z) => {
+    frm(i); const h = lipH(i) + rise, x = lipX(i) + leg * .5 + .3;
+    for (const sg of [-1, 1]) { local(i, sg * x, lipH(i) - 2, z, p); local(i, sg * x, h, z, p2); beam(dk, p, p2, leg, leg, T[i]); }
+    local(i, -x - leg / 2, h, z, p); local(i, x + leg / 2, h, z, p2); beam(dk, p, p2, leg, leg, N[i]); return h;
+  };
 
-  // start gantry
-  const l0 = V(), l1 = V(); track.surf(0, -A[0], 8, l0); track.surf(0, A[0], 8, l1);
-  const bar = new T3.Mesh(box, new T3.MeshBasicMaterial({ color: new T3.Color(1.6, 2.4, 2.5) }));
-  bar.position.copy(l0).add(l1).multiplyScalar(.5); bar.scale.set(l0.distanceTo(l1), .5, .5); bar.lookAt(bar.position.clone().add(T[0])); grp.add(bar);
+  for (let i = 0; i < n; i++) {
+    frm(i);
+    if (i % 16 === 0 && closed(i)) put(rings, p.copy(P[i]).addScaledVector(N[i], R[i]), m4, R[i] - .12, R[i] - .12, 1, (i / 16) % 3 ? 0 : 1);
+    if (i % 16 === 8 && A[i] < 2.2) for (const sg of [-1, 1]) { // lamp posts on the lips
+      track.surf(i, sg * A[i], 0, p); put(dk, p2.copy(p).addScaledVector(N[i], 4), m4, .4, 8, .4);
+      put(hot, p2.copy(p).addScaledVector(N[i], 8).addScaledVector(b, -sg * 1.4), m4, 3.2, .3, .7, sg < 0 ? 0 : 1);
+    }
+    if (i % 20 === 0 && N[i].y > .85 && P[i].y > -62) { // pylons down to the water, or down to the top of a closed pipe passing underneath
+      let base = -69.5, ok = true;
+      for (let j = 0; j < n; j += 2) { const d = mod(j - i + n / 2, n) - n / 2, hd = Math.hypot(P[j].x - P[i].x, P[j].z - P[i].z); if (Math.abs(d) < 40 || P[j].y > P[i].y - 8 || hd > R[j] + 3) continue; if (closed(j) && hd < R[j] * .5) base = Math.max(base, P[j].y + 2 * R[j] + .3); else ok = false; }
+      if (ok) { const w = base > -69 ? 3 : 5, h = P[i].y - .5 - (w / 2 + .6) * Math.abs(b.y) / N[i].y - base; slab(dk, P[i].x, base, base + h, P[i].z, w, w); } // a banked floor dips to one side: keep the cap under it
+    }
+    // closed pipe, outside: inspection catwalk along the crown and two service pipes on the shoulders
+    if (i % 4 === 0 && closed(i) && closed(i + 1) && closed(i + 2) && closed(i + 3) && closed(i + 4)) {
+      const j = (i + 4) % n;
+      track.surf(i, PI, -.5, p); track.surf(j, PI, -.5, p2); beam(dk, p, p2, 2.4, .16, N[i]);
+      for (const sg of [-1, 1]) {
+        track.surf(i, PI, -1.55, p).addScaledVector(b, sg * 1.15); track.surf(j, PI, -1.55, p2).addScaledVector(tmp.crossVectors(T[j], N[j]), sg * 1.15); beam(dk, p, p2, .08, .08, N[i]);
+        put(dk, p.addScaledVector(N[i], -.52), m4, .08, 1.05, .08);
+        track.surf(i, sg * 2.2, -.75, p); track.surf(j, sg * 2.2, -.75, p2); rod(p, p2, sg < 0 ? .5 : .34);
+      }
+      if (i % 16 === 0) { track.surf(i, PI, -2.1, p).addScaledVector(b, 1.15); put(hot, p, m4, .5, .28, .5, 1); put(dk, p.addScaledVector(N[i], -.4), m4, .08, .7, .08); }
+    }
+  }
 
-  // drowned skyline + flood water
-  const win = canvasTex(64, 128, (g, w, h) => { g.fillStyle = '#05080a'; g.fillRect(0, 0, w, h); for (let y = 2; y < h; y += 4) for (let x = 2; x < w; x += 4) if (rnd() < .22) { g.fillStyle = rnd() < .7 ? '#ffb45a' : rnd() < .5 ? '#7fe9ee' : '#e6f2f4'; g.fillRect(x, y, 2, 2); } });
+  /* ---- portal collars where the pipe closes or opens ---- */
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n; if (closed(i) === closed(j)) continue;
+    const k = closed(i) ? i : j, entering = k === j, rr = R[k] + 1.3; frm(k); p.copy(P[k]).addScaledVector(N[k], R[k]);
+    put(collars, p, m4, rr, rr, 12);
+    for (const dz of [-1.25, 1.25]) put(rings, p2.copy(p).addScaledVector(T[k], dz), m4, rr, rr, 1, 2);
+    for (let a = 0; a < 8; a++) { const an = a * PI / 4 + PI / 8; p2.copy(p).addScaledVector(b, Math.sin(an) * (rr + 1.1)).addScaledVector(N[k], Math.cos(an) * (rr + 1.1)); o.position.copy(p2); o.quaternion.setFromRotationMatrix(m4); o.rotateZ(an); o.scale.set(1.1, 1.7, 3.4); push(dk); }
+    if (entering) { // name board over the mouth, facing traffic
+      const sk = sect[(k + 10) % n]; p2.copy(p).addScaledVector(N[k], rr + 3.3).addScaledVector(T[k], -1.2);
+      put(dk, p2, m4, 13, 3.6, .5); p2.addScaledVector(T[k], -.3); sign(p2, b, N[k], 12, 3, tkSectTile(sk));
+      for (const sg of [-1, 1]) put(hot, sc.copy(p2).addScaledVector(b, sg * 6.9), m4, .3, 3.6, .3, sg < 0 ? 0 : 1);
+    }
+  }
+
+  /* ---- lap gate at the start line ---- */
+  {
+    const gh = bridge(0, 10.5, 1.3, 0), gx = lipX(0) + .95; frm(0);
+    local(0, -gx - .65, gh - 5.4, 0, p); local(0, gx + .65, gh - 5.4, 0, p2); beam(dk, p, p2, .6, .6, N[0]);
+    for (let k = -4; k <= 4; k++) { local(0, k * gx / 4.5, gh - 5.4, 0, p); local(0, (k + (k % 2 ? 1 : -1) * .5) * gx / 4.5, gh, 0, p2); beam(dk, p, p2, .25, .25, T[0]); }
+    local(0, 0, gh - 2.75, 0, p); put(dk, p, m4, gx * 2 - 2.4, 4.9, .8);
+    for (const sg of [-1, 1]) { // banner on both faces so it reads from either direction
+      local(0, 0, gh - 2.75, sg * .46, p); sign(p, ux.copy(b).multiplyScalar(-sg), N[0], 24, 24 * 200 / 1024, TK_BANNER);
+      for (const s2 of [-1, 1]) { local(0, s2 * (gx + .65), gh - 4.6, sg * .7, p); put(hot, p, m4, .22, 9.5, .12, s2 < 0 ? 0 : 1); }
+    }
+    for (let k = -2; k <= 2; k++) { local(0, k * 3.4, gh - 6.3, -.2, p); put(lamps, p, m4, 1.5, 1.1, .5); local(0, k * 3.4, gh - 5.75, -.2, p); put(dk, p, m4, 1.9, .2, .9); }
+  }
+
+  /* ---- section names: a board over open channel, a wall stencil in closed pipe ---- */
+  names.forEach((nm, k) => {
+    const i = nm.i; if (!k || i === undefined) return;
+    if (open(i)) { const h = bridge(i, 6.5, .6, 0), w = Math.min(15, lipX(i) * 2 - 1.5); local(i, 0, h - 2.2, 0, p); put(dk, p, m4, w + .8, 4.2, .4); local(i, 0, h - 2.2, -.28, p); sign(p, b, N[i], w, w / 4, tkSectTile(k)); }
+    else for (const sg of [-1, 1]) decal(i * ds + 30, sg * 1.25, 26, 6.5, tkSectTile(k), -sg);
+  });
+
+  /* ---- direction chevrons on the outside of every bend ---- */
+  for (let i = 4; i < n; i += 8) {
+    frm(i); const kb = K[i].dot(b); if (Math.abs(kb) < 1 / 320) continue; const sg = kb > 0 ? -1 : 1; // sg = outer side
+    if (A[i] < 1.9) { track.surf(i, sg * A[i], 0, p).addScaledVector(N[i], 2.3).addScaledVector(b, sg * .9); put(dk, p, m4, 5.6, 2.3, .25); put(dk, p2.copy(p).addScaledVector(N[i], -1.5), m4, .3, 1.4, .3); sign(p.addScaledVector(T[i], -.16), b, N[i], 5.2, 1.75, TK_CHEV, sg > 0); }
+    else decal(i * ds, sg * Math.min(1.75, A[i] - .35), 7.5, 2.5, TK_CHEV, 1);
+  }
+
+  /* ---- speed pads ---- */
+  track.pads = tkMakePads(track);
+  { const pp = [], pu = [], nu = 5, nv = 4;
+    const pt = (pd, u, v) => { track.toWorld(pd.s + (u - .5) * pd.len, pd.th + (v - .5) * 2 * pd.r / R[pd.i], .08, p); pp.push(p.x, p.y, p.z); pu.push(v, u * 2); };
+    for (const pd of track.pads) for (let a = 0; a < nu; a++) for (let c = 0; c < nv; c++) { const u0 = a / nu, u1 = (a + 1) / nu, v0 = c / nv, v1 = (c + 1) / nv; pt(pd, u0, v0); pt(pd, u0, v1); pt(pd, u1, v0); pt(pd, u1, v0); pt(pd, u0, v1); pt(pd, u1, v1); }
+    if (pp.length) { const pg = new T3.BufferGeometry(); pg.setAttribute('position', new T3.Float32BufferAttribute(pp, 3)); pg.setAttribute('uv', new T3.Float32BufferAttribute(pu, 2)); const pm = new T3.Mesh(pg, tkPadMat); pm.frustumCulled = false; pm.renderOrder = 2; grp.add(pm); }
+  }
+
+  /* ---- landmarks: this circuit's own tower, then whatever the theme lists. All far outside the clear zone. ---- */
+  const Y0 = -70;
+  if (def.tower) { // drop shaft the helix winds around, with a strut out to every pylon position
+    const [tx, tz, tr, top] = def.tower; rod(p.set(tx, Y0, tz), p2.set(tx, top, tz), tr); rod(p.set(tx, top, tz), p2.set(tx, top + 9, tz), tr + 5);
+    for (let k = 0; k < 4; k++) hring(tx, top - 14 - k * 38, tz, tr + .5, k ? 1 : 2);
+    for (let k = 0; k < 6; k++) { const a = k * PI / 3; slab(bcn, tx + Math.cos(a) * (tr + 4), top + 9, top + 11.5, tz + Math.sin(a) * (tr + 4), 2.5, 2.5); }
+    for (let i = 0; i < n; i += 28) { const dx = P[i].x - tx, dz = P[i].z - tz, d = Math.hypot(dx, dz); if (!closed(i) || d > tr * 4 || d < tr + R[i]) continue;
+      p.set(tx + dx / d * (tr - 1), P[i].y + R[i], tz + dz / d * (tr - 1)); p2.set(P[i].x - dx / d * (R[i] - 1), P[i].y + R[i], P[i].z - dz / d * (R[i] - 1)); beam(dk, p, p2, 2.2, 3, tkYup); }
+  }
+  for (const m of theme.marks || []) {
+    const kind = m[0], x = m[1], z = m[2];
+    if (kind === 'stacks') for (let k = 0; k < 3; k++) { // pump station chimneys
+      const px = x + k * 78 * Math.cos(m[3]), pz = z + k * 78 * Math.sin(m[3]), h = 270 - k * 38, r = 14 - k * 1.5;
+      rod(p.set(px, Y0, pz), p2.set(px, Y0 + h, pz), r); hring(px, Y0 + h * .7, pz, r + .4, 1); hring(px, Y0 + h - 4, pz, r + .4, 2); slab(bcn, px, Y0 + h, Y0 + h + 5, pz, 5, 5);
+    } else if (kind === 'gates') for (let k = -3; k <= 3; k++) { // tide barrier: piers with lit gates between them
+      const c = Math.cos(m[3]), s = Math.sin(m[3]), px = x + k * 120 * c, pz = z + k * 120 * s;
+      slab(dk, px, Y0, Y0 + 120 + (k % 2 ? 0 : 22), pz, 34, 74, -m[3]); for (const e of [-38, 38]) slab(hot, px - e * s, Y0 + 96, Y0 + 99, pz + e * c, 26, 1.5, -m[3], 4);
+      if (k < 3) { slab(dk, px + 60 * c, Y0, Y0 + 44, pz + 60 * s, 88, 9, -m[3]); slab(hot, px + 60 * c, Y0 + 44, Y0 + 45.6, pz + 60 * s, 86, 1.6, -m[3], 1); }
+      if (Math.abs(k) === 3 || !k) slab(bcn, px, Y0 + 143, Y0 + 147, pz, 4, 4);
+    } else if (kind === 'mast') { slab(dk, x, Y0, Y0 + 360, z, 4.5, 4.5); for (let k = 1; k <= 3; k++) slab(bcn, x, Y0 + k * 120 - 3, Y0 + k * 120 + 3, z, 7, 7); }
+    else if (kind === 'tank') { rod(p.set(x, Y0, z), p2.set(x, Y0 + 84, z), 56); hring(x, Y0 + 84, z, 56.5, 1); hring(x, Y0 + 42, z, 56.5, 4); }
+    else if (kind === 'dam') for (let a = m[3]; a < m[5]; a += .058) { // curved dam wall: [kind, cx, cz, a0, radius, a1, height]
+      const r = m[4], h = m[6], am = a + .029, px = x + Math.cos(am) * r, pz = z + Math.sin(am) * r, ry = Math.atan2(-Math.cos(am), -Math.sin(am)), kk = Math.round(a / .058);
+      slab(dk, px, Y0, Y0 + h, pz, r * .06, 40, ry); slab(hot, x + Math.cos(am) * (r - 21), Y0 + h + 1, Y0 + h + 3, z + Math.sin(am) * (r - 21), 5, 2, ry, 5);
+      if (kk % 3 === 0) slab(hot, x + Math.cos(am) * (r - 20.6), Y0 + 8, Y0 + h * (.55 + .3 * ((kk * 7) % 5) / 5), z + Math.sin(am) * (r - 20.6), 4, 1, ry, 4);
+      if (kk % 8 === 4) { slab(dk, x + Math.cos(am) * (r - 34), Y0, Y0 + h + 46, z + Math.sin(am) * (r - 34), 26, 30, ry); slab(bcn, x + Math.cos(am) * (r - 34), Y0 + h + 46, Y0 + h + 50, z + Math.sin(am) * (r - 34), 4, 4); }
+    }
+  }
+
+  const inst = (g, mat, list, colored) => { const m = new T3.InstancedMesh(g, mat, list.length); list.forEach((e, i) => { m.setMatrixAt(i, e[0]); if (colored) m.setColorAt(i, tkHOT[e[1]]); }); m.frustumCulled = false; grp.add(m); return m; };
+  inst(new T3.TorusGeometry(1, .016, 6, 56), tkGlow, rings, true); inst(new T3.TorusGeometry(1, .1, 4, 48), tkDark, collars);
+  inst(tkBox, tkDark, dk); inst(tkBox, tkGlow, hot, true); inst(tkCyl, tkDark, cy); inst(tkBox, tkBeacon, bcn);
+  track.lamps = inst(tkBox, tkGlow, lamps, true); track.lampKey = -1;
+
+  if (sgp.length) {
+    const tex = canvasTex(1024, 1024, g => tkDrawAtlas(g, track)); tex.encoding = T3.sRGBEncoding;
+    const sgeo = new T3.BufferGeometry(); sgeo.setAttribute('position', new T3.Float32BufferAttribute(sgp, 3)); sgeo.setAttribute('uv', new T3.Float32BufferAttribute(sgu, 2));
+    const sm2 = new T3.Mesh(sgeo, new T3.MeshBasicMaterial({ map: tex, color: new T3.Color(1.7, 1.7, 1.7), alphaTest: .4, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 })); sm2.frustumCulled = false; grp.add(sm2);
+    // the stencil face may not have arrived when the first track is built: redraw once it has
+    if (document.fonts && document.fonts.load) Promise.all([document.fonts.load('66px ' + TK_STENCIL), document.fonts.load('24px ' + TK_MONO)]).then(() => { tkDrawAtlas(tex.image.getContext('2d'), track); tex.needsUpdate = true; }).catch(() => {});
+  }
+
+  /* ---- drowned skyline + flood water ---- */
+  const ct = theme.city, win = canvasTex(64, 128, (g, w, h) => { g.fillStyle = '#05080a'; g.fillRect(0, 0, w, h); for (let y = 2; y < h; y += 4) for (let x = 2; x < w; x += 4) if (rnd() < ct.lit) { g.fillStyle = rnd() < .7 ? ct.win[0] : rnd() < .5 ? ct.win[1] : ct.win[2]; g.fillRect(x, y, 2, 2); } });
   win.magFilter = T3.NearestFilter; win.encoding = T3.sRGBEncoding;
-  const sky = new T3.InstancedMesh(box, new T3.MeshBasicMaterial({ map: win, color: new T3.Color(1.5, 1.5, 1.5) }), 240);
-  for (let i = 0; i < 240; i++) {
-    const a = rnd() * PI * 2, d = 900 + rnd() * 900, h = 90 + rnd() * rnd() * 520, w = 40 + rnd() * 90;
-    o.position.set(80 + Math.cos(a) * d, -70 + h / 2, 350 + Math.sin(a) * d * .8); o.quaternion.identity(); o.rotation.y = rnd() * PI; o.scale.set(w, h, w); o.updateMatrix(); sky.setMatrixAt(i, o.matrix);
+  const sky = new T3.InstancedMesh(tkBox, new T3.MeshBasicMaterial({ map: win, color: new T3.Color(1.5, 1.5, 1.5) }), ct.n);
+  for (let i = 0; i < ct.n; i++) {
+    const a = ct.a0 + rnd() * (ct.a1 - ct.a0), d = ct.r0 + rnd() * (ct.r1 - ct.r0), h = 90 + rnd() * rnd() * ct.h, w = 40 + rnd() * 90;
+    o.position.set(ct.x + Math.cos(a) * d, -70 + h / 2, ct.z + Math.sin(a) * d * ct.sq); o.quaternion.identity(); o.rotation.y = rnd() * PI; o.scale.set(w, h, w); o.updateMatrix(); sky.setMatrixAt(i, o.matrix);
   }
   sky.frustumCulled = false; grp.add(sky);
   const water = new T3.Mesh(new T3.PlaneGeometry(6000, 6000), new T3.MeshStandardMaterial({ color: 0x06090b, roughness: .25, metalness: .7 }));
@@ -478,22 +716,28 @@ function buildWorld(track) {
   return grp;
 }
 
-
-/* track definitions: pts are [x, y, z, R, A, name?, note?]. R = cross-section radius, A = half-angle of surface (PI = closed pipe) */
-SD.trackDefs.push({ id: 'outfall9', name: 'OUTFALL 9', pts: (() => {
-  const raw = [
-    [0, 0, 0, 16, 1.15, 'HEADWORKS', 'Open channel'], [250, 0, 0, 16, 1.15],
-    [480, -6, 30, 12, PI, 'INTERCEPTOR TUNNEL', 'Closed pipe · ceiling is road'], [650, -18, 140, 11, PI], [700, -30, 330, 11, PI], [640, -30, 520, 12, PI],
-    [500, -22, 625, 15, 1.0, 'THE SIPHON', 'Vertical loop · 120 m'], [370, -22, 640, 14, .95]];
-  for (let k = 0; k <= 8; k++) { const a = k * PI / 4; raw.push([250 - 60 * Math.sin(a), -22 + 60 * (1 - Math.cos(a)), 640 + 5 * k, 14, .95]); }
-  raw.push([130, -22, 680, 14, .95], [-150, -22, 700, 16, 1.15, 'LOW SPILLWAY', 'Open channel'], [-380, -10, 640, 16, 1.15],
-    [-520, 10, 480, 12, PI, 'RISER', 'Closed pipe · climbing'], [-540, 25, 280, 11, PI],
-    [-460, 32, 100, 14, 1.2, 'OUTFALL DROP', 'Open channel · crest'], [-300, 10, 10, 16, 1.15], [-150, 1, -4, 16, 1.15]);
-  return raw; })() });
-SD.loadTrack = i => {
-  const def = SD.trackDefs[i]; if (!def.built) { def.built = buildTrack(def); def.built.group = buildWorld(def.built); }
-  if (track) scene.remove(track.group); track = SD.track = def.built; scene.add(track.group); SD.cfg.track = i; SD.hazards.length = 0; SD.emit('track', track); return track;
-};
+/* speed pads: driving over one gives car.surge. They sit on walls and ceilings, off the lazy line. */
+SD.on('step', () => {
+  const ps = track && track.pads; if (!ps || SD.locked) return;
+  for (let k = 0; k < SD.cars.length; k++) {
+    const c = SD.cars[k]; if (!c.on || c.surge > .9) continue;
+    for (let j = 0; j < ps.length; j++) {
+      const pd = ps[j], d = mod(c.s - pd.s + track.len / 2, track.len) - track.len / 2; if (d < -pd.len / 2 - 1 || d > pd.len / 2 + 1) continue;
+      if (Math.abs(tkWrap(c.th - pd.th)) * track.R[pd.i] > pd.r + .6) continue;
+      c.surge = 1.2; if (SD.sfx) SD.sfx('surge', .7, c.pos); SD.emit('pad', c, pd); break;
+    }
+  }
+});
+/* animated bits: pad chevrons scroll, beacons blink, the lap gate lamps count the start down */
+SD.on('frame', () => {
+  tkPadTex.offset.y = -((SD.time * 1.8) % 1);
+  const bl = (SD.time * .7) % 1 < .45 ? 1 : .1; tkBeacon.color.setRGB(3.4 * bl, .5 * bl, .35 * bl);
+  const L = track && track.lamps, R = SD.race; if (!L || !R) return;
+  const key = R.demo ? 7 : R.phase === 'count' ? clamp(Math.floor((3.3 - R.t) / .62), 0, 5) : R.time < 4 ? 6 : 7;
+  if (key === track.lampKey) return; track.lampKey = key;
+  for (let k = 0; k < L.count; k++) L.setColorAt(k, key === 6 ? tkHOT[0] : key === 7 ? tkHOT[4] : k < key ? tkHOT[2] : tkHOT[5]);
+  L.instanceColor.needsUpdate = true;
+});
 /* ================= car =================
    Jet-turbine belt runner. Twin tread pods, afterburner nacelle, gimballed cockpit ball that stays upright.
    Symmetric top to bottom so either side runs: cyan fins deploy when the original top is up, sodium fins when inverted.
@@ -806,10 +1050,309 @@ function raceStep(dt) {
   }
   R.order.sort((a, b) => a.finished && b.finished ? a.finishT - b.finishT : a.finished ? -1 : b.finished ? 1 : b.total - a.total); R.order.forEach((c, i) => { c.place = i + 1; });
 }
-/* ================= AI drivers (baseline: hold a lane, flat out) =================
-   Contract: on every 'drive' event fill car.input for each car that is not human, or is human with car.auto set (finished, attract). */
-SD.aiDrive = (c, dt) => { const inp = c.input; inp.steer = clamp((clamp((c.lane - c.th) * .5, -.5, .5) - c.psi) * 3, -1, 1); inp.gas = 1; inp.brake = 0; inp.boost = false; inp.fire = false; };
-SD.on('drive', dt => { for (const c of SD.cars) if (!c.human || c.auto) SD.aiDrive(c, dt); });
+/* ================= AI drivers =================
+   Contract: on every 'drive' event fill car.input for each car that is not human, or is human with car.auto set (finished, attract).
+   Three layers, all in track space (s along, th around):
+   1. aiBuild (on 'track'): per-sample tables from track.K/A/R. Lip limits with look-ahead, an inside line and a banked line through bends,
+      roof zones in closed pipe, a speed cap and boost zones. Nothing is specific to one track.
+   2. aiPlan (20 Hz per car, staggered): scores candidate th lanes (line preference, cars ahead and alongside, hazards, pickups, support)
+      and keeps the cheapest as an offset from the driver's own line. Also sets rubber-band power and decides when to fire.
+   3. SD.aiDrive (120 Hz): pursuit steering toward the lane with feed-forward for track bend and gravity, lip guard, boost bursts,
+      recovery, and roll control while airborne. No allocation in layers 2 and 3.
+   Per-car state lives in car.ai. Weapons: branches on SD.items[id].kind ('homing' | 'surge' | 'shield' | 'mine' | 'shock'), reads car.warn and
+   car.shield, listens for 'hit'. Unknown kinds fall back to a guess from the name, then to a generic rule. */
+const AI_PLAN = 6, AI_LIP = 2.6, AI_BAND = 220, AI_SUP = 16;
+// Indexed by car id, so a name always has the same colours. With one human, ids 1..7 fill the grid front to back: the quick ones start mid-pack.
+// pace: power offset. late: extra power by the end of the race. wob: form swing. line: 1 = inside of bends, -1 = banked outside.
+// roof: how much of a closed pipe is spent on the ceiling. aggr: how hard they squeeze past. defend: how much they cover the car behind.
+// bStart/bChunk: boost meter level that starts a burst and how much one burst burns (under .5 they also burst to attack or cover). wait0: seconds after GO before the first boost.
+// hoard: seconds an item is kept waiting for a good shot. pick: metres off line they will go for a pickup. margin: support kept in hand.
+const aiCrew = [
+  { name: 'OVERSPILL', pace: -.02, late: 0, wob: .012, line: .5, roof: 0, bias: .1, aggr: .9, defend: .2, block: 5, bStart: .5, bChunk: .45, wait0: 0, react: .16, hoard: 2, pick: 14, margin: 9, kp: 5.5 },
+  { name: 'GUTTERSNIPE', pace: -.012, late: -.006, wob: .008, line: 1, roof: 0, bias: -.06, aggr: 1, defend: .7, block: 5, bStart: .3, bChunk: .18, wait0: 0, react: .1, hoard: 3, pick: 12, margin: 9, kp: 5.5 },
+  { name: 'MR RUNOFF', pace: -.004, late: 0, wob: .005, line: -.8, roof: 0, bias: -.1, aggr: .2, defend: .3, block: 10, bStart: .7, bChunk: .35, wait0: 3, react: .22, hoard: 20, pick: 6, margin: 15, kp: 4.5 },
+  { name: 'DELUGE', pace: 0, late: 0, wob: .01, line: .2, roof: 0, bias: .05, aggr: .8, defend: .4, block: 6, bStart: .97, bChunk: .93, wait0: 0, react: .12, hoard: 5, pick: 12, margin: 10, kp: 5 },
+  { name: 'BACKFLOW', pace: -.016, late: .04, wob: .006, line: .4, roof: .25, bias: .08, aggr: .6, defend: .1, block: 7, bStart: .85, bChunk: .6, wait0: 6, react: .28, hoard: 14, pick: 10, margin: 12, kp: 5 },
+  { name: 'SLUICE QUEEN', pace: .014, late: 0, wob: .004, line: .7, roof: 0, bias: 0, aggr: .5, defend: .5, block: 8, bStart: .4, bChunk: .2, wait0: 1.2, react: .14, hoard: 9, pick: 8, margin: 13, kp: 5 },
+  { name: 'SUMP LORD', pace: .004, late: .006, wob: .006, line: -.3, roof: 1, bias: 0, aggr: .5, defend: .2, block: 8, bStart: .55, bChunk: .3, wait0: 2, react: .2, hoard: 10, pick: 7, margin: 11, kp: 5 },
+  { name: 'WET SIGNAL', pace: .012, late: 0, wob: .028, line: 0, roof: .5, bias: -.12, aggr: .7, defend: 0, block: 6, bStart: .6, bChunk: .5, wait0: 1, react: .18, hoard: 0, pick: 16, margin: 10, kp: 6 }];
+const aiPilot = { name: 'AUTO', pace: 0, late: 0, wob: 0, line: .6, roof: 0, bias: 0, aggr: .5, defend: 0, block: 8, bStart: .45, bChunk: .25, wait0: 1, react: .2, hoard: 6, pick: 8, margin: 12, kp: 5 };
+// per difficulty: base power, power shed per band when ahead of the best human, power gained when behind, share of the boost regen they spend
+const aiLevels = [{ pow: .93, ahead: .06, behind: .015, use: .45 }, { pow: .98, ahead: .035, behind: .035, use: .8 }, { pow: .985, ahead: .02, behind: .05, use: 1 }];
+const aiCand = new Float32Array(24), aiOm = new Uint8Array(8), aiOt = new Float32Array(8), aiOu = new Float32Array(8), aiOg = new Float32Array(8), aiOv = new Float32Array(8);
+const AI_HZ = 12, aiHt = new Float32Array(AI_HZ), aiHf = new Float32Array(AI_HZ), aiHr = new Float32Array(AI_HZ), aiHd = new Float32Array(AI_HZ), aiHs = new Float32Array(AI_HZ);
+const aiU = V(), aiRt = V(), aiFw = V();
+const aiRef = new Float64Array(1); // rubber-band reference total, in a typed slot so the write every step cannot allocate
+let aiTk = null, aiTick = 0, aiRefOn = false;
+const aiWrap = x => x - 2 * PI * Math.floor((x + PI) / (2 * PI));
+const aiDel = (x, y, free) => free ? aiWrap(x - y) : x - y;
+
+function aiSmooth(src, tmp, n, r, passes) { // circular box filter, in place
+  for (let p = 0; p < passes; p++) {
+    let acc = 0; for (let k = -r; k <= r; k++) acc += src[(k + n) % n];
+    for (let i = 0; i < n; i++) { tmp[i] = acc / (2 * r + 1); acc += src[(i + r + 1) % n] - src[(i - r + n) % n]; }
+    src.set(tmp);
+  }
+}
+function aiBuild(tr) {
+  const n = tr.n, ds = tr.ds, f = () => new Float32Array(n), b = V();
+  const kn = f(), kb = f(), gn = f(), gb = f(), lim = f(), inn = f(), bank = f(), roof = f(), vcap = f(), bm = f(), bw = f(), calm = new Uint8Array(n), ks = f(), kq = f(), tmp = f();
+  // curvature and gravity resolved on the cross-section axes. Support at angle th and speed v is
+  // (gn + v2 kn) cos th - (gb + v2 kb) sin th + grip, so each sample has one best-supported angle and a safe arc around it.
+  for (let i = 0; i < n; i++) { b.crossVectors(tr.T[i], tr.N[i]); kn[i] = tr.K[i].dot(tr.N[i]); kb[i] = tr.K[i].dot(b); gn[i] = -G.dot(tr.N[i]); gb[i] = -G.dot(b); }
+  // lip limit: stay AI_LIP metres inside the lip, and start coming down early where the channel narrows or a pipe opens up ahead
+  for (let i = 0; i < n; i++) lim[i] = tr.A[i] >= PI - .02 ? 99 : tr.A[i] - AI_LIP / tr.R[i];
+  for (let k = 2 * n - 1; k >= 0; k--) { const i = k % n; lim[i] = Math.min(lim[i], lim[(i + 1) % n] + .012 * ds); }
+  ks.set(kb); aiSmooth(ks, tmp, n, 10, 3); kq.set(kb); aiSmooth(kq, tmp, n, 3, 2);
+  // speed cap: enough steering authority left to hold a lane on the floor, and enough support left over crests
+  const brake = () => { for (let k = 2 * n - 1; k >= 0; k--) { const i = k % n, j = (i + 1) % n; vcap[i] = Math.min(vcap[i], Math.sqrt(vcap[j] * vcap[j] + 2 * 36 * ds)); } };
+  for (let i = 0; i < n; i++) {
+    let v = 150; for (; v > 24; v -= 2) if (v * Math.abs(kq[i]) * (1 - ASSIST) <= .8 * lerp(2.1, 1.05, Math.min(1, v / 100))) break;
+    if (kn[i] < 0) v = Math.min(v, Math.sqrt((Math.max(0, gn[i]) + GRIP_MAX - AI_SUP - 6) / -kn[i]));
+    vcap[i] = v;
+  }
+  brake();
+  // support band: the arc that keeps AI_SUP of support at the speed expected there, pulled in early so it can be reached in time.
+  // Where the band closes up (wall to wall esses) the speed cap comes down until it opens.
+  for (let it = 0; it < 8; it++) {
+    let prev = 0, bad = 0;
+    for (let i = 0; i < n; i++) {
+      const v = Math.min(vcap[i], 128), v2 = v * v, sa = gn[i] + v2 * kn[i], sb = -(gb[i] + v2 * kb[i]), x = (AI_SUP - Math.min(GRIP_K * v2, GRIP_MAX)) / (Math.hypot(sa, sb) + 1e-6);
+      if (x <= -1) { bm[i] = -9; bw[i] = 9; continue; }
+      let c0 = Math.atan2(sb, sa); c0 += 2 * PI * Math.round((prev - c0) / (2 * PI)); prev = c0;
+      const w = x >= 1 ? 0 : Math.acos(x); bm[i] = c0 - w; bw[i] = c0 + w; // low and high edge for now
+    }
+    for (let k = 2 * n - 1; k >= 0; k--) { const i = k % n, j = (i + 1) % n; bm[i] = Math.max(bm[i], bm[j] - .012 * ds); bw[i] = Math.min(bw[i], bw[j] + .012 * ds); }
+    for (let i = 0; i < n; i++) if (bm[i] > bw[i] - .2) { vcap[i] *= .92; bad++; }
+    if (!bad) break; brake();
+  }
+  for (let i = 0; i < n; i++) { const lo = bm[i], hi = bw[i]; bm[i] = (lo + hi) / 2; bw[i] = Math.max(0, (hi - lo) / 2); if (bw[i] > PI - .05) { bm[i] = 0; bw[i] = 9; } }
+  const lead = Math.round(35 / ds), vr2 = 100 * 100;
+  for (let i = 0; i < n; i++) {
+    const j = (i + lead) % n, w = Math.min(Math.max(lim[i], 0) * .8, 1);
+    inn[i] = Math.tanh(ks[j] / .004) * w; // inside of the bend, set up a little early
+    bank[i] = clamp(Math.atan2(-(gb[j] + vr2 * ks[j]), Math.max(1, gn[j] + vr2 * kn[j])), -w * 1.2, w * 1.2); // where the car sits with no steering at 100 m/s
+    roof[i] = clamp((lim[i] - PI - .2), 0, 1);
+  }
+  aiSmooth(inn, tmp, n, 6, 2); aiSmooth(bank, tmp, n, 8, 2);
+  const win = Math.round(160 / ds);
+  for (let i = 0; i < n; i++) { let ok = 1; for (let k = 0; k < win; k += 4) if (vcap[(i + k) % n] < 134) { ok = 0; break; } calm[i] = ok; }
+  aiTk = { src: tr, n, ds, kn, kb, gn, gb, lim, inn, bank, roof, vcap, bm, bw, calm };
+  for (let i = 0; i < n; i++) { inn[i] = aiBand(inn[i], i); bank[i] = aiBand(bank[i], i); } // the lines themselves stay where there is support
+}
+// nearest angle to t inside the support band at sample i
+function aiBand(t, i) { const w = aiTk.bw[i]; if (w > 8) return t; const m = aiTk.bm[i], d = aiWrap(t - m); return Math.abs(d) <= w ? t : m + (d < 0 ? -w : w); }
+SD.on('track', aiBuild);
+SD.aiTable = () => aiTk; // read-only view of the per-track tables, for tests and debug overlays
+
+function aiInit(c) {
+  return c.ai = { p: aiPilot, off: 0, side: 1, bias: 0, day: 0, ph: 0, per: .2, react: .2, stuck: 0, lift: 0, bOn: false, bFloor: 0, bud: 1,
+    item: null, kind: 0, hold: 0, wait: 0, fire: false, gA: 1e9, gB: -1e9, cA: null, cB: null, dN: 1e9, hitT: -9 };
+}
+// the driver's own line at sample i: inside or banked through bends, plus the ceiling for roof riders where the pipe stays closed
+function aiPref(a, i) {
+  const tk = aiTk, p = a.p, base = (p.line >= 0 ? p.line * tk.inn[i] : -p.line * tk.bank[i]) + a.bias * Math.min(1, Math.max(0, tk.lim[i]));
+  const r = p.roof * tk.roof[i]; return r > 0 ? base + r * (a.side * PI - base) : base;
+}
+// nearest angle to t that keeps m of support, where support = sa cos t + sb sin t + grip
+function aiSafe(t, sa, sb, grip, m) {
+  const S = Math.hypot(sa, sb), x = (m - grip) / (S + 1e-6); if (x <= -1) return t;
+  const c0 = Math.atan2(sb, sa); if (x >= 1) return c0;
+  const w = Math.acos(x), d = aiWrap(t - c0); return Math.abs(d) <= w ? t : c0 + (d < 0 ? -w : w);
+}
+function aiKindOf(s) {
+  if (/ahead|homing|missile|rocket|seek|torpedo|bolt|dart|lance|harpoon/.test(s)) return 1;
+  if (/shock|wave|pulse|emp|nova|quake|near|area/.test(s)) return 5;
+  if (/speed|surge|turbo|nitro|rush|jet/.test(s)) return 2;
+  if (/defend|shield|armou?r|guard|ward|bubble|cloak/.test(s)) return 3;
+  if (/behind|mine|trap|slick|oil|drop|spill|sludge|caltrop/.test(s)) return 4;
+  return 0;
+}
+// 1 homing shot at a car ahead, 2 speed, 3 shield, 4 drop behind, 5 area blast, 0 unknown. Runs once per pickup.
+// SD.items[id].kind (or .ai) decides; the id and display name are only a fallback for items that declare neither.
+function aiKind(id) {
+  const it = SD.items && SD.items[id], hint = it && (it.kind || it.ai);
+  return hint && aiKindOf(('' + hint).toLowerCase()) || aiKindOf((id + ' ' + (it && it.name || '')).toLowerCase());
+}
+SD.on('hit', victim => { if (victim && victim.ai && SD.race) victim.ai.hitT = SD.race.time; }); // weapons module: victim is immune for about 2 s
+
+SD.on('raceSetup', R => {
+  if (!aiTk || aiTk.src !== track) aiBuild(track);
+  const cs = SD.cars, rn = Math.random;
+  for (let k = 0; k < cs.length; k++) {
+    const c = cs[k], a = c.ai || aiInit(c), p = a.p = c.human ? aiPilot : aiCrew[c.id % aiCrew.length];
+    if (!c.human) c.name = p.name;
+    a.bias = c.human ? 0 : p.bias + (rn() - .5) * .06; a.day = (rn() - .5) * .05; a.ph = rn() * 2 * PI; a.per = 2 * PI / (22 + rn() * 20); a.react = p.react * (.6 + rn() * .8);
+    a.side = c.th < 0 ? -1 : 1; a.off = c.th - aiPref(a, c.i); a.stuck = 0; a.lift = 0; a.bOn = false; a.bFloor = 0; a.bud = 1;
+    a.item = null; a.kind = 0; a.hold = 0; a.wait = 0; a.fire = false; a.gA = 1e9; a.gB = -1e9; a.cA = a.cB = null; a.dN = 1e9; a.hitT = -9;
+  }
+});
+
+function aiPlan(c, a, i) {
+  const tk = aiTk, p = a.p, n = tk.n, len = track.len, half = len / 2, v = Math.max(c.vs, 1), R = track.R[i], th = c.th, race = SD.race;
+  const look = Math.round(clamp(v * .6, 10, 70) / tk.ds), iL = (i + look) % n, iM = (i + (look >> 1)) % n, L = Math.min(tk.lim[i], tk.lim[iL]), free = L >= PI, pref = aiPref(a, i), cars = SD.cars, hz = SD.hazards, pk = SD.pickups;
+  const v2 = v * v, grip = Math.min(GRIP_K * v2, GRIP_MAX), a0 = tk.gn[i] + v2 * tk.kn[i], b0 = -(tk.gb[i] + v2 * tk.kb[i]), a1 = tk.gn[iL] + v2 * tk.kn[iL], b1 = -(tk.gb[iL] + v2 * tk.kb[iL]);
+  const lineW = clamp((v - 15) / 45, .05, 1);
+  if (Math.abs(th) > 1.2) a.side = th < 0 ? -1 : 1;
+
+  // the other cars, classified once: 1 ahead and in reach, 2 alongside, 3 closing from behind (worth covering)
+  let no = 0; a.gA = 1e9; a.gB = -1e9; a.cA = a.cB = null; a.dN = 1e9;
+  for (let k = 0; k < cars.length; k++) {
+    const o = cars[k]; if (o === c) continue;
+    const g = mod(o.s - c.s + half, len) - half, cv = c.vs - o.vs;
+    if (g > 0 && g < a.gA) { a.gA = g; a.cA = o; } else if (g <= 0 && g > a.gB) { a.gB = g; a.cB = o; }
+    if (!o.finished && !(o.shield > 0) && !(o.ai && race.time - o.ai.hitT < 2.2)) { const d2 = c.pos.distanceToSquared(o.pos); if (d2 < a.dN) a.dN = d2; } // nearest car a blast would hurt
+    if (!o.on) continue;
+    let md = 0, u = 0;
+    if (Math.abs(g) < 5.5) { md = 2; u = 1; }
+    else if (g > 0) { const gH = Math.min(90, 14 + Math.max(cv, 0) * 2.2); if (g < gH) { md = 1; u = clamp(1 - (g - 8) / (gH - 8), .1, 1); } }
+    else if (p.defend > 0 && g > -32 && cv < -1.5) { md = 3; u = p.defend; }
+    if (md) { aiOm[no] = md; aiOt[no] = o.th + clamp(o.vl / track.R[o.i] * .3, -.3, .3); aiOu[no] = u; aiOg[no] = g; aiOv[no] = cv; no++; }
+  }
+
+  // hazards in reach, once (not our own fresh mine, and nobody reacts to a drop instantly): angle, the least and most we could have moved sideways by then, clearance, and how much our line drifts on the way there
+  let nh = 0;
+  if (hz) for (let j = 0; j < hz.length && nh < AI_HZ; j++) {
+    const h = hz[j], ht = +h.th; if (ht !== ht || h.owner === c && h.age < 1 || h.age < a.react + .15) continue; const g = mod(h.s - c.s + half, len) - half; if (!(g >= -4 && g <= 14 + v * 1.4)) continue;
+    aiHt[nh] = ht; aiHs[nh] = Math.max(0, g - 4 - .3 * v) * .12; aiHf[nh] = Math.max(0, g + 4) * .26; aiHr[nh] = (h.r || 2) + 3; aiHd[nh] = aiPref(a, (i + Math.round(Math.max(g, 0) / tk.ds)) % n) - pref; nh++;
+  }
+
+  // candidate lanes: evenly round the pipe or across the channel, the driver's own line, the current plan, and a pickup if one is cheap
+  let m = 0;
+  if (free) for (let k = 0; k < 16; k++) aiCand[m++] = -PI + k * PI / 8;
+  else { const w = Math.max(L, .05); for (let k = 0; k < 9; k++) aiCand[m++] = -w + k * w / 4; }
+  aiCand[m++] = free ? aiWrap(pref) : clamp(pref, -L, L);
+  const keep = m; aiCand[m++] = free ? aiWrap(pref + a.off) : clamp(pref + a.off, -L, L);
+  let pkOn = false;
+  if (pk && !c.item && !c.finished) {
+    let best = p.pick;
+    for (let k = 0; k < pk.length; k++) {
+      const q = pk[k]; if (!q || q.on === false) continue; const qt = +q.th; if (qt !== qt || (!free && Math.abs(qt) > L)) continue;
+      const g = mod(q.s - c.s + half, len) - half; if (!(g >= 6 && g <= 12 + v * 1.3) || Math.abs(aiDel(qt, th, free)) * R > g * .22 + 2) continue;
+      const d = Math.abs(aiDel(qt, pref, free)) * R; if (d < best) { best = d; aiCand[m] = qt; pkOn = true; }
+    }
+    if (pkOn) m++;
+  }
+
+  let bestK = keep, bestC = 1e9;
+  for (let k = 0; k < m; k++) {
+    const t = aiCand[k], dP = aiDel(t, pref, free) * R, dM = aiDel(t, th, free) * R, ct = Math.cos(t), st = Math.sin(t);
+    let cost = lineW * dP * dP / 64 + Math.abs(dM) * .03 - (k === keep ? .5 : 0) - (pkOn && k === m - 1 ? 2.5 : 0);
+    if (dM * c.vl < 0 && Math.abs(dM) > 1.5) cost += Math.abs(c.vl) * .1; // changing your mind mid-move costs time
+    const sup = Math.min(a0 * ct + b0 * st, a1 * ct + b1 * st) + grip; if (sup < p.margin) cost += 40 + p.margin - sup;
+    if (tk.bw[iL] < 8) { const x = Math.abs(aiWrap(t - tk.bm[iL])) - tk.bw[iL]; if (x > 0) cost += 40 + 20 * x; }
+    if (tk.bw[iM] < 8) { const x = Math.abs(aiWrap(t - tk.bm[iM])) - tk.bw[iM]; if (x > 0) cost += 40 + 20 * x; }
+    for (let j = 0; j < no; j++) {
+      const d = Math.abs(aiDel(t, aiOt[j], free)) * R, md = aiOm[j];
+      if (md === 1) { if (d < 5.6) cost += p.block * aiOu[j] * (1.15 - d / 5.6); }
+      else if (md === 2) { const dc = aiDel(aiOt[j], th, free) * R; if (d < 4.6) cost += 9 * (1.2 - d / 4.6) * (1 - .4 * p.aggr); else if (dM * dc > 0 && Math.abs(dM) > Math.abs(dc)) cost += 9; }
+      else if (d < 6) cost -= aiOu[j] * (1 - d / 6);
+    }
+    for (let j = 0; j < nh; j++) { // a lane change sweeps a band of possible positions by the time we reach the hazard: the band has to miss it
+      const tm = aiDel(t + aiHd[j], th, free) * R, am = Math.abs(tm), hx = aiDel(aiHt[j], th, free) * R * (tm < 0 ? -1 : 1), xs = Math.min(am, aiHs[j]), xf = Math.min(am, aiHf[j]);
+      const d = hx < xs ? xs - hx : hx > xf ? hx - xf : 0; if (d < aiHr[j]) cost += 25 * (1.4 - d / aiHr[j]);
+    }
+    if (cost < bestC) { bestC = cost; bestK = k; }
+  }
+  a.off = aiDel(aiCand[bestK], pref, free);
+
+  // boxed in: ease off instead of ramming the car in front
+  a.lift = 0;
+  for (let j = 0; j < no; j++) if (aiOm[j] === 1 && aiOv[j] > 4 && aiOg[j] < 6.5 + aiOv[j] * .45 && Math.abs(aiDel(th, aiOt[j], free)) * R < 3.7) a.lift = aiOv[j] > 12 ? 2 : p.aggr > .75 ? 0 : 1;
+
+  // pace: difficulty, personality, form, and a rubber band to the best human still racing (the pack average in attract mode)
+  if (!c.human) {
+    const lv = aiLevels[SD.cfg.difficulty === 0 ? 0 : SD.cfg.difficulty === 2 ? 2 : 1], prog = race.demo ? .5 : clamp(c.total / (race.laps * len), 0, 1);
+    let pw = lv.pow + p.pace + a.day + p.late * prog + p.wob * Math.sin(a.ph + race.time * a.per);
+    if (aiRefOn && !c.finished) { const x = clamp((c.total - aiRef[0]) / AI_BAND, -1, 1); pw -= x * (x > 0 ? lv.ahead : lv.behind); }
+    c.power = clamp(pw, .88, 1.08);
+  }
+
+  // weapons: one step of input.fire (the weapons module fires on the rising edge). car.warn is seconds until an incoming shot lands.
+  if (c.item !== a.item) { a.item = c.item; a.kind = c.item ? aiKind(c.item) : 0; a.hold = 0; a.wait = c.item ? a.react + .25 : 0; }
+  if (c.item && !c.finished && !SD.locked) {
+    const dtp = AI_PLAN * STEP, kd = a.kind, warn = c.warn > 0, over = a.hold > p.hoard, A = a.cA, B = a.cB; a.hold += dtp;
+    const gA = A && !A.finished ? a.gA : 1e9, gB = B && !B.finished ? -a.gB : 1e9, latB = B ? Math.abs(aiDel(B.th, th, free)) * R : 99;
+    const fresh = A && (A.shield > 0 || A.ai && race.time - A.ai.hitT < 2.2); // shielded or just hit: a shot now is wasted
+    let go = false;
+    if (kd === 1) go = gA > 6 && gA < 300 && !fresh && (gA < 120 || over || A.place <= 3);
+    else if (kd === 2) go = c.vs < 70 || tk.calm[i] > 0 && !c.boosting && (c.boost < .5 || gA < 40 || over);
+    else if (kd === 3) go = warn || over && (gB < 40 || gA < 40) || a.hold > p.hoard + 6;
+    else if (kd === 4) go = gB > 5 && gB < 40 && latB < 6 || over && gB < 150;
+    else if (kd === 5) go = a.dN < 26 * 26 || warn && c.warn < .35;
+    else go = warn || gA < 90 || gB < 30 || a.hold > 5;
+    if (kd === 5 && warn && c.warn < .35) a.wait = 0; // no time to dither
+    if ((a.wait -= dtp) <= 0 && (go || a.hold > p.hoard + (kd === 5 ? 25 : 12))) { a.fire = true; a.wait = .6; } // never sit on an item for ever: it blocks the next pickup
+  }
+}
+
+SD.aiDrive = (c, dt) => {
+  const a = c.ai || aiInit(c), p = a.p, inp = c.input, race = SD.race;
+  if (!aiTk || aiTk.src !== track) aiBuild(track);
+  const tk = aiTk, n = tk.n, i = c.i < n ? c.i : 0;
+  inp.fire = a.fire; a.fire = false; inp.brake = 0; inp.boost = false; inp.gas = 1;
+  if (SD.locked || !race) { inp.steer = 0; return; }
+  if (!c.on) { // airborne: roll so the wheels or the roof meet the nearest surface flat
+    aiU.set(0, 1, 0).applyQuaternion(c.q); aiRt.set(1, 0, 0).applyQuaternion(c.q); aiFw.set(0, 0, 1).applyQuaternion(c.q);
+    let ph = Math.atan2(aiRt.dot(c.n), aiU.dot(c.n)); if (ph > PI / 2) ph -= PI; else if (ph < -PI / 2) ph += PI;
+    inp.steer = clamp(2.5 * ph + .9 * c.w.dot(aiFw), -1, 1); a.bOn = false; return;
+  }
+  // recovery: wrong way, stuck or crawling for 2 s
+  if (race.time > 1.5 && (c.vs < 8 || Math.abs(c.psi) > 1.7)) { if ((a.stuck += dt) > 2) { a.stuck = 0; SD.respawn(c); a.off = c.th - aiPref(a, c.i); a.bOn = false; return; } }
+  else if (a.stuck > 0) a.stuck = Math.max(0, a.stuck - 2 * dt);
+  if ((aiTick + c.id) % AI_PLAN === 0) aiPlan(c, a, i);
+
+  // lane keeping: aim at the planned lane one look-ahead further on, inside the lips and inside the arc that still has support
+  const sp = Math.abs(c.vF), th = c.th, R = track.R[i], Ld = clamp(sp * .45, 14, 55), iL = (i + Math.round(Ld / tk.ds)) % n;
+  const L = Math.min(tk.lim[i], tk.lim[iL]), free = L >= PI, v2 = sp * sp, grip = Math.min(GRIP_K * v2, GRIP_MAX);
+  let tT = aiBand(aiBand(aiPref(a, iL) + a.off, iL), i), e;
+  tT = aiSafe(tT, tk.gn[iL] + v2 * tk.kn[iL], -(tk.gb[iL] + v2 * tk.kb[iL]), grip, p.margin);
+  tT = aiSafe(tT, tk.gn[i] + v2 * tk.kn[i], -(tk.gb[i] + v2 * tk.kb[i]), grip, p.margin);
+  if (free) e = aiWrap(tT - th);
+  else if (Math.abs(th) > L) e = (th < 0 ? -1 : 1) * (L - .04) - th; // above the limit with a lip coming: come down on this side
+  else e = clamp(aiWrap(tT), -L, L) - th;
+  const pm = lerp(.42, .2, clamp(sp / 100, 0, 1)) * (1 + .25 * p.aggr);
+  let pd = clamp(e * R / Ld, -pm, pm);
+  const A = track.A[i];
+  if (A < PI - .02) { const sg = th < 0 ? -1 : 1, out = c.vl * sg, room = (A - Math.abs(th)) * R; if (out > 0 && room < 1 + out * .4) pd = -sg * pm; } // about to touch a lip
+  // steering: close the heading error, cancel the half of the track bend that ASSIST leaves, and hold against gravity on a wall.
+  // The rate and the 7 /s side-slip decay mirror stepCar in 30-physics.js.
+  const iS = (i + Math.round(sp * .09 / tk.ds)) % n, s1 = Math.sin(th), c1 = Math.cos(th);
+  const kL = tk.kn[iS] * s1 + tk.kb[iS] * c1, gL = tk.gn[i] * s1 + tk.gb[i] * c1, ff = gL / (7 * Math.max(sp, 20));
+  const rate = lerp(2.1, 1.05, clamp(sp / 100, 0, 1)) * clamp(c.vF / 8, -1, 1);
+  inp.steer = clamp((p.kp * (pd + ff - c.psi) + c.vs * kL * (1 - ASSIST)) / (rate < 0 ? Math.min(rate, -.3) : Math.max(rate, .3)), -1, 1);
+
+  // speed
+  const vc = tk.vcap[(i + Math.round(sp * .2 / tk.ds)) % n];
+  if (race.time < a.react) inp.gas = 0;
+  else if (sp > vc) { inp.gas = 0; if (sp > vc + 3) inp.brake = .5; }
+  else if (a.lift === 2) { inp.gas = 0; inp.brake = .5; } else if (a.lift === 1) inp.gas = 0;
+
+  // boost: bursts from bStart down by bChunk. Earlier when slow (exits, climbs, after a hit), to attack or cover, and all of it at the flag.
+  // Easier levels only spend part of the regen: a.bud is a private meter that refills slower than the real one.
+  const lv = aiLevels[SD.cfg.difficulty === 0 ? 0 : SD.cfg.difficulty === 2 ? 2 : 1];
+  a.bud = clamp(a.bud + (c.boosting ? -.3 : .11 * (c.human ? 1 : lv.use)) * dt, 0, 1);
+  if (!c.finished && inp.gas > 0 && Math.abs(c.psi) < .5) {
+    const mtr = Math.min(c.boost, a.bud), sprint = !race.demo && race.laps * track.len - c.total < sp * (mtr / .3) * 1.05;
+    if (a.bOn) { if (mtr <= a.bFloor && !sprint) a.bOn = false; }
+    else if (sprint) { a.bOn = true; a.bFloor = 0; }
+    else if (race.time > p.wait0 && tk.calm[i]) {
+      const slow = clamp((92 * Math.sqrt(c.power) - sp) / 22, 0, 1), thr = lerp(p.bStart, .12, slow);
+      // a short tactical burst to finish a pass on a car we are not already reeling in, or to cover one that is closing. Big-burst drivers do not bother.
+      const duel = p.bChunk < .5 && mtr > lerp(.6, .25, p.aggr) && (a.gA > 4 && a.gA < 24 && a.cA.vs > c.vs - 3 || p.defend > .3 && a.gB > -22 && a.cB.vs > c.vs + 1);
+      if (mtr >= thr || duel) { a.bOn = true; a.bFloor = Math.max(.03, mtr - (duel ? .2 : p.bChunk)); }
+    }
+    inp.boost = a.bOn;
+  } else a.bOn = false;
+};
+SD.on('drive', dt => {
+  const cs = SD.cars, race = SD.race; aiTick++;
+  // rubber-band reference: the best human still racing, or the pack average when nobody is playing
+  let best = -1e9, sum = 0, cnt = 0;
+  for (let k = 0; k < cs.length; k++) { const c = cs[k]; if (c.human && !c.finished && c.total > best) best = c.total; if (!c.human) { sum += c.total; cnt++; } }
+  aiRefOn = best > -1e8 || !!(race && race.demo && cnt); aiRef[0] = best > -1e8 ? best : cnt ? sum / cnt : 0;
+  for (let k = 0; k < cs.length; k++) { const c = cs[k]; if (!c.human || c.auto) SD.aiDrive(c, dt); }
+});
 /* ================= weapons: pickups, five items, eels, fatbergs =================
    Everything is simulated in track space (s along, th around) on the 'step' event and drawn on 'frame' from three pooled
    InstancedMeshes: pickup lamps, pickup docks, and one fresnel "orb" mesh that draws eel segments, fatbergs, shield bubbles,
@@ -1075,6 +1618,466 @@ SD.on('raceSetup', wpReset);
 SD.wp = { K: wpK, ids: wpIds, eels: wpEels, mines: wpMines, fx: wpFxs, use: wpUse, hit: wpHit,
   give(c, id) { c.item = id || wpRoll(c); return c.item; },
   stats() { const n = a => { let k = 0; for (const x of a) if (x.on) k++; return k; }; return { eels: n(wpEels), mines: n(wpMines), fx: n(wpFxs) + n(wpRings), pickupsOn: n(wpPk), pickups: wpPk.length, orbs: wpOrb.count, hazards: SD.hazards.length }; } };
+/* ================= destructible scenery =================
+   Pump towers, vent stacks, overflow tanks, gantry cranes, pipe bridges and one leaning tower block stand in the flood
+   water beside and over the open channel. Each structure is a set of rigid bodies, each body a few instanced parts
+   (lit boxes, lit cylinders, glow boxes: three draw calls for everything, plus one for dust). Intact, the bodies sit
+   at rest. On collapse the structure hinges about a pivot, bodies tear off at staggered angles, fall with spin, and
+   on hitting the channel either survive (pipe and girder sections) or shatter into pooled rubble that bounces once
+   and settles. Settled debris is published in SD.hazards, slows or launches cars, and sinks after about 25 s.
+   Triggers: an 'explosion' event in reach, a fast car clipping the alarm-red brace at the channel lip, and the
+   showpiece coming down on the final lap as the leader approaches. Structure-local axes: X away from the channel
+   (X across it for spans), Y up, Z along the track. Local y = 0 is the channel lip. */
+const dsWATER = -70, dsGRAV = 30, dsNRUB = 150, dsNDUST = 260;
+const dsPAL = { conc: new T3.Color(2.0, 2.3, 2.4), pale: new T3.Color(2.7, 2.9, 2.95), dark: new T3.Color(.8, .95, 1.05), steel: new T3.Color(1.5, 1.8, 1.95), rust: new T3.Color(3.6, 1.5, .65), teal: new T3.Color(.6, 2.1, 2.2), haz: new T3.Color(4.2, 2.9, .5) };
+const dsHOT = { so: new T3.Color(3.2, 1.5, .3), cy: new T3.Color(.3, 2.6, 2.8), al: new T3.Color(3.6, .55, .35), wh: new T3.Color(2.1, 2.5, 2.6) };
+const dsQI = new T3.Quaternion(), dsQa = new T3.Quaternion(), dsMa = new T3.Matrix4(), dsMb = new T3.Matrix4(), dsNone = new T3.Matrix4().makeScale(0, 0, 0);
+const dsA = V(), dsB = V(), dsE = V(), dsF = V(), dsUnit = V(1, 1, 1), dsUp = V(0, 1, 0), dsLoc = {}, dsCol = new T3.Color(), dsIvL = new Float32Array(40), dsIvH = new Float32Array(40);
+const dsLit = new T3.MeshStandardMaterial({ map: concrete, roughness: .6, metalness: .25 }), dsGlowMat = new T3.MeshBasicMaterial();
+const dsBoxG = new T3.BoxGeometry(1, 1, 1), dsCylG = new T3.CylinderGeometry(1, 1, 1, 14);
+let dsCur = null, dsSeed = 1, dsSfxT = 0, dsT = 0;
+const dsRnd = () => (dsSeed = (dsSeed * 48271) % 2147483647) / 2147483647; // layout randomness, seeded per track so a track always builds the same
+
+// dust: one pool of big soft additive puffs (the shared spark pool is too fine to read at structure scale)
+const dsDP = new Float32Array(dsNDUST * 3), dsDC = new Float32Array(dsNDUST * 3), dsDV = new Float32Array(dsNDUST * 3), dsDB = new Float32Array(dsNDUST), dsDL = new Float32Array(dsNDUST), dsDM = new Float32Array(dsNDUST);
+let dsDn = 0;
+const dsDustGeo = new T3.BufferGeometry(); dsDustGeo.setAttribute('position', new T3.BufferAttribute(dsDP, 3)); dsDustGeo.setAttribute('color', new T3.BufferAttribute(dsDC, 3));
+const dsDust = new T3.Points(dsDustGeo, new T3.PointsMaterial({ size: 12, vertexColors: true, transparent: true, blending: T3.AdditiveBlending, depthWrite: false,
+  map: canvasTex(64, 64, c => { const gr = c.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, '#fff'); gr.addColorStop(.4, '#555'); gr.addColorStop(1, '#000'); c.fillStyle = gr; c.fillRect(0, 0, 64, 64); }) }));
+dsDust.frustumCulled = false; scene.add(dsDust);
+function dsPuff(p, spread, vy, bright, life) {
+  const i = dsDn, o = i * 3; dsDn = (dsDn + 1) % dsNDUST;
+  dsDP[o] = p.x + (Math.random() - .5) * spread; dsDP[o + 1] = p.y + (Math.random() - .5) * spread * .5; dsDP[o + 2] = p.z + (Math.random() - .5) * spread;
+  dsDV[o] = (Math.random() - .5) * 5; dsDV[o + 1] = vy * (.4 + Math.random()); dsDV[o + 2] = (Math.random() - .5) * 5; dsDB[i] = bright; dsDL[i] = dsDM[i] = life * (.7 + Math.random() * .6);
+}
+function dsSparks(p, count, spread, spd, lift, r, g, b) { for (let k = 0; k < count; k++) { rv(dsA, spread).add(p); rv(dsB, spd); dsB.y += lift; emit(dsA, dsB, r, g, b, .35 + Math.random() * .7); } }
+function dsShake(p, amt, range) { for (const v of SD.views) { const k = Math.min(1.2, amt) * clamp(1 - v.car.pos.distanceTo(p) / range, 0, 1); if (k > v.shake) v.shake = k; } }
+function dsSfx(name, gain, p) { if (name === 'debris') { if (dsSfxT > 0) return; dsSfxT = .09; } if (SD.sfx) SD.sfx(name, gain, p); }
+
+function dsMkBody(S, cx, cy, cz, hx, hy, hz) {
+  return { S, c: V(cx, cy, cz), h: V(hx, hy, hz), rad: Math.hypot(hx, hy, hz), ext: clamp(Math.min(hx, hy, hz), .6, 3), hr: Math.max(hx, hy, hz) * .9, parts: [], fixed: false, keep: false, leg: 0, brk: .2,
+    rest: V(), pos: V(), q: new T3.Quaternion(), vel: V(), w: V(), tp: V(), tq: new T3.Quaternion(), nrm: V(), st: 0, n: 0, t: 0, i: 0, s: 0, th: 0, hk: 1, life: 0, fl: 0, live: false, big: false, rub: false, hz: null };
+}
+
+/* ---------- placement: pick sites from the track data ---------- */
+function dsPlan(tr, water) {
+  const { n, P, T, N, R, A, K, ds } = tr, q = V(), c = V(), bx = V(), cand = [], picked = [];
+  const okAt = i => A[i] < 1.75 && N[i].y > .9 && Math.abs(T[i].y) < .28;
+  const gap = (a, b) => { const d = Math.abs(a - b); return Math.min(d, n - d); };
+  // true if point p stays m clear of every part of the track except the stretch it stands beside (loops, crossovers)
+  const far = (i, p, m) => { for (let j = 0; j < n; j += 2) { if (gap(i, j) <= 40) continue; c.copy(P[j]).addScaledVector(N[j], R[j]); const lim = R[j] + m; if (c.distanceToSquared(p) < lim * lim) return false; } return true; };
+  const sideClear = (i, sd) => {
+    bx.crossVectors(T[i], N[i]); bx.y = 0; bx.normalize(); tr.surf(i, sd * Math.min(A[i], PI / 2), 0, q).addScaledVector(bx, sd * 14); const y0 = q.y;
+    for (let dy = -60; dy <= 60; dy += 20) { q.y = Math.max(water, y0 + dy); if (!far(i, q, 42)) return false; } return true; // room for the structure and for its fall
+  };
+  for (let i = 0; i < n; i += 4) {
+    if (i % 16 === 8 || Math.min(i, n - i) * ds < 70) continue; // lamp posts stand at 8 mod 16, and the grid stays clear
+    let ok = true, km = 0, before = 0; for (let d = -8; d <= 8; d++) { const j = mod(i + d, n); if (!okAt(j)) ok = false; km = Math.max(km, K[j].length()); } if (!ok) continue;
+    const sides = [-1, 1].filter(sd => sideClear(i, sd)); if (!sides.length) continue;
+    for (let d = 1; d <= 130; d++) if (A[mod(i - d, n)] < 2.6) before++;
+    cand.push({ i, sides, before, A: A[i], type: null, portal: false, side: 0, span: A[i] < 1.4 && A[i] > .7 && N[i].y > .97 && Math.abs(T[i].y) < .12 && km < .006 && sides.length === 2 });
+  }
+  if (!cand.length) return picked;
+  // showpiece: the site with the longest open run-up, so it is seen from far off
+  let show = null, best = -1e9; for (const cd of cand) { const sc = cd.before - (cd.A > 1.45 ? 200 : 0) - (Math.min(cd.i, n - cd.i) * ds < 160 ? 80 : 0); if (sc > best) { best = sc; show = cd; } }
+  show.type = 'tower'; picked.push(show);
+  // a sentinel at every pipe mouth
+  for (let i = 0; i < n; i++) {
+    if ((A[i] < 2.6) === (A[(i + 1) % n] < 2.6)) continue; let bc = null, bd = 70;
+    for (const cd of cand) { const d = gap(cd.i, i); if (d < bd && !picked.some(p => gap(p.i, cd.i) < 24)) { bd = d; bc = cd; } }
+    if (bc) { bc.portal = true; picked.push(bc); }
+  }
+  // fill the rest of the lap, always taking the candidate farthest from everything already chosen
+  const want = clamp(picked.length + 6, 8, 12);
+  for (const minGap of [60, 36]) while (picked.length < (minGap > 40 ? want : 8)) { // spread out; pack tighter only if the track is short of open channel
+    let bc = null, bd = 0; for (const cd of cand) { if (picked.includes(cd)) continue; let d = 1e9; for (const p of picked) d = Math.min(d, gap(p.i, cd.i)); if (d > bd) { bd = d; bc = cd; } }
+    if (!bc || bd * ds < minGap) break; picked.push(bc);
+  }
+  picked.sort((a, b) => a.i - b.i);
+  // deal types from a balanced queue; spans only where the channel is level, straight and clear on both sides
+  const queue = ['gantry', 'pump', 'pipes', 'tank', 'stack', 'gantry', 'tank', 'pipes', 'pump', 'stack', 'gantry', 'pump', 'pipes', 'tank', 'stack'], isSpan = t => t === 'gantry' || t === 'pipes'; let sd = 1;
+  for (const p of picked) {
+    if (p.type === 'tower') { let turn = 0; bx.crossVectors(T[p.i], N[p.i]); for (let d = 0; d < 60; d++) turn += K[mod(p.i + d, n)].dot(bx); p.side = p.sides.length === 2 ? (turn > 0 ? -1 : 1) : p.sides[0]; continue; }
+    const k = queue.findIndex(t => p.span || !isSpan(t)); p.type = k < 0 ? 'pump' : queue.splice(k, 1)[0];
+    if (!isSpan(p.type)) { sd = -sd; p.side = p.sides.length === 2 ? sd : p.sides[0]; }
+  }
+  return picked;
+}
+
+/* ---------- construction ---------- */
+function dsBuild(tr) {
+  dsSeed = 1 + Math.round(tr.len * 13) % 90001;
+  const water = tr.water === undefined ? dsWATER : tr.water, P = dsPAL, H = dsHOT;
+  const D = { structs: [], bodies: [], rub: [], rubNext: 0, live: [], haz: [], cnt: [0, 0, 0], pulse: [], mesh: [], group: new T3.Group(), targets: [], water, show: null, scripted: false, dirty: false };
+  const QX = new T3.Quaternion().setFromAxisAngle(V(0, 0, 1), -PI / 2), QZ = new T3.Quaternion().setFromAxisAngle(V(1, 0, 0), PI / 2);
+  let S = null, cur = null;
+  const site = (cd, gapOut, lean) => { // structure frame at track sample i: beside the channel (side +-1) or centred over it (side 0)
+    const i = cd.i, side = cd.side, A = tr.A[i], Ae = Math.min(A, PI / 2), lipR = tr.surf(i, A, 0, V()), lipL = tr.surf(i, -A, 0, V()), wR = tr.surf(i, Ae, 0, V()), wL = tr.surf(i, -Ae, 0, V());
+    const bx = V().crossVectors(tr.T[i], tr.N[i]); bx.y = 0; bx.normalize();
+    const X = bx.clone().multiplyScalar(side < 0 ? -1 : 1), Z = V().crossVectors(X, dsUp), O = V();
+    if (side) { O.copy(side > 0 ? wR : wL).addScaledVector(X, gapOut); O.y = (side > 0 ? lipR : lipL).y; } else { O.copy(wR).add(wL).multiplyScalar(.5); O.y = Math.max(lipR.y, lipL.y); }
+    const M = new T3.Matrix4().makeBasis(X, dsUp, Z); if (lean) M.multiply(new T3.Matrix4().makeRotationZ(lean));
+    const q = new T3.Quaternion().setFromRotationMatrix(M); M.setPosition(O); const inv = M.clone().invert();
+    S = { type: cd.type, i, s: i * tr.ds, side, A, M, q, depth: (O.y - water + 2) / Math.cos(lean || 0) + (lean ? 3 : 0), half: Math.hypot(wR.x - wL.x, wR.z - wL.z) / 2, lips: { '1': lipR.clone().applyMatrix4(inv), '-1': lipL.clone().applyMatrix4(inv) },
+      bodies: [], st: 0, ang: 0, om: 0, k: 1, lean: .12 + (lean || 0), left: 0, kept: 0, bigs: 0, t: 0, rum: 0, arm: true, top: 40, cx: 0, legX: 0, legTop: 0, pivot: V(), axis: V(), zAxis: Z.clone(), weak: null, target: null, probes: [], show: false };
+    D.structs.push(S); return S;
+  };
+  const body = (cx, cy, cz, hx, hy, hz, flag) => { cur = dsMkBody(S, cx, cy, cz, hx, hy, hz); cur.fixed = flag === 1; cur.keep = flag === 2; cur.i = S.i; S.bodies.push(cur); D.bodies.push(cur); return cur; };
+  const part = (kind, x, y, z, sx, sy, sz, col, q, k) => { const p = { kind, idx: D.cnt[kind]++, col, k: k || 1, lm: new T3.Matrix4().compose(V(x - cur.c.x, y - cur.c.y, z - cur.c.z), q || dsQI, V(sx, sy, sz)) }; cur.parts.push(p); return p; };
+  const box = (x, y, z, sx, sy, sz, col) => part(0, x, y, z, sx, sy, sz, col);
+  const cyl = (x, y, z, r, len, ax, col) => part(1, x, y, z, r, len, r, col, ax === 0 ? QX : ax === 2 ? QZ : dsQI); // ax: 0 along X, 1 upright, 2 along Z
+  const glo = (x, y, z, sx, sy, sz, col, k) => part(2, x, y, z, sx, sy, sz, col, null, k);
+  const beam = (x1, y1, z1, x2, y2, z2, t, col, kind) => { const d = V(x2 - x1, y2 - y1, z2 - z1), l = d.length(); return part(kind || 0, (x1 + x2) / 2, (y1 + y2) / 2, (z1 + z2) / 2, t, l, t, col, new T3.Quaternion().setFromUnitVectors(dsUp, d.divideScalar(l))); };
+  const pulse = (p, mode, ph) => { D.pulse.push({ p, S, mode, ph: ph || dsRnd() * 6 }); return p; };
+  const brace = (x, y, z, sg) => { // the marked weak support: alarm-red strut from the structure down to the channel lip
+    const l = S.lips[sg], y2 = l.y + .5; body((x + l.x) / 2, (y + y2) / 2, (z + l.z) / 2, 1.2, Math.max(1.2, Math.abs(y - y2) / 2), 1.2); cur.brk = 0;
+    beam(x, y, z, l.x, y2, l.z, .8, P.dark);
+    for (const f of [.16, .42, .68]) pulse(beam(lerp(x, l.x, f), lerp(y, y2, f), lerp(z, l.z, f), lerp(x, l.x, f + .14), lerp(y, y2, f + .14), lerp(z, l.z, f + .14), 1.15, H.al, 2), 1, f * 5);
+    pulse(glo(l.x, l.y + 1.4, l.z, 1.7, .6, 1.7, H.al), 1, 0);
+    S.weak = { sg, pos: l.clone().applyMatrix4(S.M) };
+  };
+  const done = (top, tx, ty, tz) => {
+    const w = (x, y, z) => V(x, y, z).applyMatrix4(S.M); S.top = top; S.k = clamp(45 / top, .7, 1.5);
+    S.target = { pos: w(tx, ty, tz), alive: true, r: 12, kind: S.type, ds: S }; D.targets.push(S.target);
+    S.probes.push(S.target.pos, w(S.cx, top * .5, 0), w(S.cx, 3, 0)); if (S.weak) S.probes.push(S.weak.pos);
+    for (const b of S.bodies) { b.rest.copy(b.c).applyMatrix4(S.M); if (S.side && !b.fixed && b.brk) b.brk = clamp(lerp(.46, .12, b.c.y / top) + (dsRnd() - .5) * .16, .03, .55); }
+  };
+  const win = () => { const r = dsRnd(); return r < .68 ? H.so : r < .86 ? H.cy : H.wh; };
+
+  const types = {
+    pump(cd) { // pump tower: concrete shaft, overhanging pump house, discharge pipe, beacon mast
+      site(cd, 4); const W = 9, cx = S.cx = W / 2 + .5, dp = S.depth, tiers = 5 + (dsRnd() * 2 | 0), lamp = dsRnd() < .5 ? H.so : H.cy;
+      body(cx, -dp / 2, 0, W / 2 + .5, dp / 2, W / 2 + .5, 1); box(cx, -dp / 2, 0, W + 1, dp, W + 1, P.conc); box(cx, -.4, 0, W + 2.6, 1.2, W + 2.6, P.dark);
+      for (let k = 0; k < tiers; k++) {
+        const y = k * 6 + 3; body(cx, y, 0, W / 2, 3, W / 2); box(cx, y, 0, W, 6, W, P.conc); box(cx, y - 2.7, 0, W + .7, .6, W + .7, P.dark);
+        if (dsRnd() < .85) glo(cx - W / 2 - .1, y + .6, 0, .3, 1.2, W * .62, lamp, .6 + dsRnd() * .4);
+        for (const sz of [-1, 1]) if (dsRnd() < .65) glo(cx + 1, y + .6, sz * (W / 2 + .1), W * .4, 1, .3, H.so, .5 + dsRnd() * .5);
+        cyl(cx + W / 2 + 1, y, 2.2, .8, 6, 1, P.teal); cyl(cx + W / 2 + .7, y, -1.4, .5, 6, 1, P.rust);
+      }
+      const hy = tiers * 6;
+      for (const ix of [-1, 1]) for (const iz of [-1, 1]) {
+        const x = cx + ix * 3.4, z = iz * 3.4; body(x, hy + 4, z, 3.4, 4, 3.4); box(x, hy + 4, z, 6.8, 8, 6.8, P.dark); box(x, hy + 8.4, z, 3, 1, 3.6, P.steel);
+        glo(cx + ix * 6.9, hy + 5, z, .3, 1.4, 5.6, H.cy); glo(x, hy + 5, iz * 6.9, 5.6, 1.4, .3, H.cy); glo(cx + ix * 6.9, hy + 1.6, z, .3, .5, 6.2, H.so, .6);
+      }
+      body(cx - W / 2 - 3, hy - 4, 0, 3.5, 1.5, 1.5, 2); cyl(cx - W / 2 - 3, hy - 4, 0, 1.5, 7, 0, P.teal); cyl(cx - W / 2 - 6.2, hy - 4, 0, 1.8, .5, 0, P.dark); glo(cx - W / 2 - 6.6, hy - 4, 0, .25, 1.6, 1.6, H.cy);
+      body(cx, hy + 14, 0, .6, 6, .6); box(cx, hy + 14, 0, .6, 12, .6, P.steel); pulse(glo(cx, hy + 20.5, 0, 1.4, 1.4, 1.4, H.al), 2);
+      brace(cx - W / 2, 9, 0, S.side); done(hy + 21, .5, 7, 0);
+    },
+    stack(cd) { // vent stack: tall banded chimney with a burning flare
+      site(cd, 4); const r = 3.1, cx = S.cx = r + .9, dp = S.depth, tiers = 7;
+      body(cx, -dp / 2, 0, r + .6, dp / 2, r + .6, 1); cyl(cx, -dp / 2, 0, r + .5, dp, 1, P.conc); cyl(cx, -.3, 0, r + 1.4, 1, 1, P.dark);
+      for (let k = 0; k < tiers; k++) {
+        const y = k * 6.5 + 3.25, rr = r - k * .17; body(cx, y, 0, rr, 3.25, rr); cyl(cx, y, 0, rr, 6.5, 1, k % 3 === 2 ? P.rust : P.conc); cyl(cx, y + 3, 0, rr + .3, .5, 1, P.dark);
+        if (k % 2) for (const a of [0, 1, 2, 3]) { const dx = [1, -1, 0, 0][a], dz = [0, 0, 1, -1][a]; glo(cx + dx * (rr + .35), y + 3, dz * (rr + .35), dz ? 2.4 : .3, .5, dx ? 2.4 : .3, k % 4 === 1 ? H.al : H.wh, .8); }
+        if (k === 4) box(cx, y - 2, 0, rr * 2 + 3.4, .4, rr * 2 + 3.4, P.steel);
+      }
+      const top = tiers * 6.5; body(cx, top + 1.8, 0, 1.3, 1.8, 1.3); cyl(cx, top + .6, 0, 1.4, 1.2, 1, P.dark);
+      pulse(glo(cx, top + 2.4, 0, 2, 2.6, 2, H.so, 1.3), 3); pulse(glo(cx, top + 4.4, 0, 1.1, 1.6, 1.1, H.wh), 3);
+      brace(cx - r, 8, 0, S.side); done(top + 5, .5, 7, 0);
+    },
+    tank(cd) { // overflow tank: three stacked drums on a stilt frame, level gauge facing the channel
+      site(cd, 4); const cx = S.cx = 8.7, dp = S.depth;
+      body(cx, -dp / 2, 0, 6.5, dp / 2, 6.5, 1); for (const ix of [-1, 1]) for (const iz of [-1, 1]) box(cx + ix * 5, -dp / 2, iz * 5, 2.2, dp, 2.2, P.conc); box(cx, -.5, 0, 13.5, 1, 13.5, P.dark);
+      for (const iz of [-1, 1]) {
+        body(cx, 5.2, iz * 5, 6, 5.2, 1); for (const ix of [-1, 1]) box(cx + ix * 5, 5.2, iz * 5, 1.1, 10.4, 1.1, P.steel);
+        beam(cx - 5, .2, iz * 5, cx + 5, 9.8, iz * 5, .5, P.steel); beam(cx + 5, .2, iz * 5, cx - 5, 9.8, iz * 5, .5, P.steel); box(cx, 9.9, iz * 5, 12, .9, 1.3, P.dark);
+      }
+      for (let k = 0; k < 3; k++) {
+        const y = 13.15 + k * 5.5; body(cx, y, 0, 7.5, 2.75, 7.5); cyl(cx, y, 0, 7.5, 5.5, 1, k === 1 ? P.rust : P.teal); cyl(cx, y + 2.55, 0, 7.75, .45, 1, P.dark);
+        glo(cx - 7.62, y, 0, .3, 4.8, 1.4, H.cy, k === 2 ? .25 : 1); for (const sz of [-1, 1]) glo(cx, y + 1, sz * 7.62, 1.8, .5, .3, H.so, .8);
+      }
+      body(cx, 27.6, 0, 7.8, 1, 7.8); cyl(cx, 27.3, 0, 7.9, .8, 1, P.dark); cyl(cx + 2.5, 29.2, 1.5, .7, 3, 1, P.steel);
+      for (let a = 0; a < 8; a++) glo(cx + Math.cos(a * PI / 4) * 7.5, 28, Math.sin(a * PI / 4) * 7.5, .7, .7, .7, H.so);
+      body(cx, 31.5, 0, .5, 3.5, .5); box(cx, 31, 0, .5, 6.4, .5, P.steel); pulse(glo(cx, 34.6, 0, 1.3, 1.3, 1.3, H.al), 2);
+      body(cx - 9.7, 12.5, 3, 2.6, 1.1, 1.1, 2); cyl(cx - 9.7, 12.5, 3, 1.1, 5.2, 0, P.rust); glo(cx - 12.4, 12.5, 3, .25, 1.2, 1.2, H.so);
+      brace(cx - 5, 8, -5, S.side); done(35, 1.2, 8, 0);
+    },
+    gantry(cd) { // gantry crane straddling the channel: twin box girders, machinery house, cab and hook
+      site(cd, 0); const X = S.legX = S.half + 5.5, dp = S.depth, L = 2 * X + 7, sl = L / 6, sgn = cd.i % 32 ? 1 : -1; S.legTop = 25; S.lean = .2;
+      for (const sg of [-1, 1]) {
+        body(sg * X, -dp / 2, 0, 2, dp / 2, 8.4, 1); box(sg * X, -dp / 2, 0, 4, dp, 16.8, P.conc); box(sg * X, -.4, 0, 5.2, 1, 18, P.dark);
+        for (const lv of [0, 1]) {
+          const y0 = lv * 12.5; body(sg * X, y0 + 6.25, 0, 1.4, 6.25, 8).leg = sg;
+          for (const sz of [-1, 1]) { box(sg * X, y0 + 6.25, sz * 7, 1.9, 12.5, 1.9, P.haz); glo(sg * (X - 1.02), y0 + 6.5, sz * 7, .2, 4, .6, H.so, .8); }
+          box(sg * X, y0 + 12, 0, 1.3, 1, 14, P.steel); beam(sg * X, y0 + .6, lv ? 7 : -7, sg * X, y0 + 11.6, lv ? -7 : 7, .8, P.steel);
+          if (lv) { for (const sz of [-1, 1]) { pulse(glo(sg * X, 29.6, sz * 7, 1.3, 1.3, 1.3, H.al), 2); beam(sg * X, 17, sz * 3.6, sg * (X - 7.5), 24.8, sz * 3.6, .9, P.haz); } }
+        }
+      }
+      for (let k = 0; k < 6; k++) {
+        const x = -L / 2 + (k + .5) * sl; body(x, 26.9, 0, sl / 2, 1.9, 4.6, 2);
+        for (const sz of [-1, 1]) { box(x, 26.7, sz * 3.6, sl, 3.4, 1.8, P.haz); glo(x, 24.9, sz * 3.6, 3.2, .25, 1.1, H.so); glo(x, 26.7, sz * 4.56, sl * .55, .4, .15, H.cy, .7); }
+        box(x, 28.6, 0, 1.2, .5, 7.2, P.steel);
+      }
+      const tx = -S.half * .35; body(tx, 26.5, 0, 3.4, 6, 4.6);
+      box(tx, 30.3, 0, 6.5, 3, 9.2, P.dark); glo(tx, 30.6, 4.66, 5, .8, .15, H.so, .7); glo(tx, 30.6, -4.66, 5, .8, .15, H.so, .7);
+      box(tx + 1.6, 22.4, 0, 3.4, 3, 4, P.steel); for (const sz of [-1, 1]) glo(tx + 1.6, 22.8, sz * 2.05, 2.8, 1.2, .15, H.cy); glo(tx + 3.35, 22.8, 0, .15, 1.2, 3.2, H.cy);
+      body(tx - 1.6, 17.6, 0, .9, 6.2, .9); box(tx - 1.6, 18.6, 0, .3, 10.4, .3, P.dark); box(tx - 1.6, 12.6, 0, 1.7, 1.6, 1.7, P.rust); glo(tx - 1.6, 11.7, 0, .7, .25, .7, H.al);
+      brace(sgn * (X - .9), 11, 0, sgn); done(31.5, 0, 26, 0);
+    },
+    pipes(cd) { // pipe bridge: three mains carried over the channel inside a truss, on trestle towers
+      site(cd, 0); const X = S.legX = S.half + 5, dp = S.depth, L = 2 * (X + 4.6), sl = L / 6, cols = [P.teal, P.rust, P.pale], sgn = cd.i % 32 ? 1 : -1, py = 18.6; S.legTop = 16.5; S.lean = .2;
+      for (const sg of [-1, 1]) {
+        body(sg * X, -dp / 2, 0, 1.8, dp / 2, 6.5, 1); box(sg * X, -dp / 2, 0, 3.6, dp, 13, P.conc); box(sg * X, -.4, 0, 4.8, 1, 14, P.dark);
+        body(sg * (X + 4.6), (py - dp) / 2, 0, 1.6, (py + dp) / 2, 5.2, 1); for (let k = 0; k < 3; k++) cyl(sg * (X + 4.6), (py - dp) / 2, (k - 1) * 3.6, 1.6, py + dp, 1, cols[k]);
+        body(sg * X, 8.3, 0, 1.6, 8.3, 6.5).leg = sg;
+        for (const sz of [-1, 1]) { beam(sg * X, 0, sz * 6, sg * X, 16.4, sz * 2.4, 1.4, P.steel); glo(sg * (X - .9), 8, sz * 4.3, .2, 3.4, .5, H.cy, .8); }
+        box(sg * X, 16.6, 0, 3.4, .8, 11.5, P.dark); box(sg * X, 8, 0, .8, .8, 8.6, P.steel); for (const sz of [-1, 1]) pulse(glo(sg * X, 25.6, sz * 4.4, 1.2, 1.2, 1.2, H.al), 2);
+      }
+      for (let k = 0; k < 6; k++) {
+        const x = -L / 2 + (k + .5) * sl; body(x, py, 0, sl / 2, 1.8, 5.2, 2);
+        for (let j = 0; j < 3; j++) { cyl(x, py, (j - 1) * 3.6, 1.6, sl, 0, cols[j]); cyl(x - sl / 2 + .3, py, (j - 1) * 3.6, 1.9, .45, 0, P.dark); }
+        glo(x, py - 1.75, 0, 2.6, .2, .9, H.so, .9);
+        body(x, 22.8, 0, sl / 2, 2.4, 4.8); // truss over the mains
+        for (const sz of [-1, 1]) { box(x, 24.8, sz * 4.4, sl, .8, .8, P.steel); box(x - sl / 2 + .4, 22.6, sz * 4.4, .7, 4.4, .7, P.steel); beam(x - sl / 2, 20.6, sz * 4.4, x + sl / 2, 24.6, sz * 4.4, .55, P.steel); glo(x, 25.35, sz * 4.4, sl * .5, .2, .2, k % 2 ? H.cy : H.so, .8); }
+        box(x, 20.6, 0, sl, .3, 2.4, P.dark); box(x, 24.8, 0, .6, .6, 8.8, P.steel);
+        if (k === 2 || k === 3) { box(x, 22.2, 0, 3.4, 2.8, 2.8, P.dark); glo(x, 22.5, 1.45, 2.6, 1.1, .15, H.so); glo(x, 22.5, -1.45, 2.6, 1.1, .15, H.so); }
+      }
+      brace(sgn * (X - .9), 8, 0, sgn); done(26, 0, py, 0);
+    },
+    tower(cd) { // showpiece: a tower block already leaning toward the channel
+      site(cd, 5, .11); S.show = true; D.show = S; S.cx = 9; const dp = S.depth, tiers = 8;
+      body(9, -dp / 2, 0, 8.4, dp / 2, 11.4, 1); box(9, -dp / 2, 0, 16.8, dp, 22.8, P.conc);
+      for (let k = 0; k < 14; k++) glo(.58, -3 - dsRnd() * 24, (dsRnd() - .5) * 18, .25, 1.4, 3.6, win(), .22);
+      for (let t = 0; t < tiers; t++) for (const ix of [0, 1]) for (const iz of [0, 1]) {
+        if (t === tiers - 1 && ix === 1 && iz === 0) continue; // a bite already missing from the top corner
+        const x = 5 + ix * 8, y = t * 7.5 + 3.75, z = (iz - .5) * 11; body(x, y, z, 4, 3.75, 5.5);
+        box(x, y, z, 8, 7.5, 11, (t + ix + iz) % 3 ? P.conc : P.pale); box(x, y - 3.5, z, 8.3, .5, 11.3, P.dark);
+        const xf = ix ? 17.13 : .87, zf = z + (iz ? 5.63 : -5.63);
+        for (const row of [-1.2, 2.3]) {
+          for (const sg of [-2.6, 2.6]) if (dsRnd() < .55) glo(xf, y + row, z + sg, .25, 1.5, 4.4, win(), .16 + dsRnd() * .3);
+          for (const sg of [-1.9, 1.9]) if (dsRnd() < .5) glo(x + sg, y + row, zf, 3.2, 1.5, .25, win(), .16 + dsRnd() * .3);
+        }
+        if (!ix && iz && t >= 2 && t <= 6) { // vertical sign fin on the channel face, abstract glyph bars
+          box(-.5, y, 8.6, 2.6, 7.5, .5, P.dark);
+          for (const gy of [-2.4, 0, 2.4]) for (const sz of [-1, 1]) { const w = .7 + dsRnd() * 1.5; glo(-.5 + (dsRnd() - .5) * (2.2 - w), y + gy, 8.6 + sz * .32, w, 1.2 + dsRnd() * .6, .12, H.cy, .8); }
+        }
+      }
+      const ty = tiers * 7.5; body(5, ty + 1.8, 2, 4, 1.8, 5); box(5, ty + 1.8, 2, 8, 3.6, 10, P.dark); glo(.9, ty + 2, 2, .25, 1.2, 8, H.so, .6);
+      body(11, ty + 2.4, 6, 2.7, 2.4, 2.7); cyl(11, ty + 2.4, 6, 2.6, 4.4, 1, P.teal); for (const a of [-1, 1]) box(11 + a * 1.6, ty + .3, 6, .4, .6, 4, P.steel);
+      body(4, ty + 9, 5, .6, 5.4, .6); box(4, ty + 9, 5, .6, 10.8, .6, P.steel); box(4, ty + 11, 5, 3, .3, .3, P.steel); pulse(glo(4, ty + 14.8, 5, 1.5, 1.5, 1.5, H.al), 2);
+      brace(1, 10, 0, S.side); done(ty + 15, 0, 9, 0); S.target.r = 20;
+    },
+  };
+  for (const cd of dsPlan(tr, water)) types[cd.type](cd);
+
+  // rubble pool: single lit boxes, sized and coloured when a body shatters
+  S = null; for (let k = 0; k < dsNRUB; k++) { const b = dsMkBody(null, 0, 0, 0, 1, 1, 1); b.rub = true; b.st = 6; b.parts.push({ kind: 0, idx: D.cnt[0]++, col: new T3.Color(), k: 1, lm: new T3.Matrix4() }); D.rub.push(b); }
+  D.mesh = [new T3.InstancedMesh(dsBoxG, dsLit, Math.max(1, D.cnt[0])), new T3.InstancedMesh(dsCylG, dsLit, Math.max(1, D.cnt[1])), new T3.InstancedMesh(dsBoxG, dsGlowMat, Math.max(1, D.cnt[2]))];
+  for (const m of D.mesh) { m.frustumCulled = false; m.instanceMatrix.setUsage(T3.DynamicDrawUsage); m.setMatrixAt(0, dsNone); m.setColorAt(0, dsCol.setRGB(0, 0, 0)); D.group.add(m); }
+  return D;
+}
+
+/* ---------- instance writes ---------- */
+function dsWrite(D, b) { dsMa.compose(b.pos, b.q, dsUnit); for (const p of b.parts) { dsMb.multiplyMatrices(dsMa, p.lm); D.mesh[p.kind].setMatrixAt(p.idx, dsMb); } D.dirty = true; }
+function dsHide(D, b) { for (const p of b.parts) D.mesh[p.kind].setMatrixAt(p.idx, dsNone); D.dirty = true; }
+function dsGlow(D, b, lf) { for (const p of b.parts) if (p.kind === 2) D.mesh[2].setColorAt(p.idx, dsCol.copy(p.col).multiplyScalar(p.k * lf)); }
+function dsPose(b) { const S = b.S; dsQa.setFromAxisAngle(S.axis, S.ang); b.pos.copy(b.rest).sub(S.pivot).applyQuaternion(dsQa).add(S.pivot); b.q.copy(dsQa).multiply(S.q); }
+function dsUnhaz(D, b) {
+  const H = SD.hazards, k = H.indexOf(b.hz), j = D.haz.indexOf(b);
+  if (k >= 0) { H[k] = H[H.length - 1]; H.pop(); } if (j >= 0) { D.haz[j] = D.haz[D.haz.length - 1]; D.haz.pop(); }
+}
+function dsGone(D, b) { dsUnhaz(D, b); b.st = 6; dsHide(D, b); }
+function dsRestore(D, S) { // put one structure back together
+  S.st = 0; S.ang = S.om = S.t = 0; S.left = S.kept = S.bigs = 0; S.arm = true; S.target.alive = true;
+  for (const b of S.bodies) { if (b.hz) dsUnhaz(D, b); b.st = 0; b.n = 0; b.fl = 0; b.pos.copy(b.rest); b.q.copy(S.q); dsWrite(D, b); dsGlow(D, b, 1); for (const p of b.parts) if (p.kind < 2) D.mesh[p.kind].setColorAt(p.idx, p.col); }
+}
+function dsReset(D) {
+  for (const b of D.live) b.live = false; D.live.length = 0;
+  for (const S of D.structs) dsRestore(D, S);
+  for (const b of D.rub) { if (b.hz) dsUnhaz(D, b); b.st = 6; dsHide(D, b); }
+  D.haz.length = 0; D.scripted = false; for (const m of D.mesh) if (m.instanceColor) m.instanceColor.needsUpdate = true;
+}
+
+/* ---------- collapse ---------- */
+function dsCollapse(S, from) { // from: optional world position of the blast, decides which leg of a span gives way
+  const D = dsCur; if (!D || !S || S.st) return false;
+  S.st = 1; S.ang = 0; S.om = .16; S.t = 0; S.rum = 0; S.target.alive = false; S.left = 0;
+  if (S.side) { S.pivot.set(.5, 0, 0).applyMatrix4(S.M); S.axis.copy(S.zAxis).applyAxisAngle(dsUp, (Math.random() - .5) * .5); }
+  else {
+    let sg = S.weak ? S.weak.sg : 1; if (from) { dsA.copy(from).sub(S.target.pos); sg = dsA.x * S.M.elements[0] + dsA.z * S.M.elements[2] < 0 ? -1 : 1; }
+    S.pivot.set(-sg * S.legX, S.legTop, 0).applyMatrix4(S.M); S.axis.copy(S.zAxis).multiplyScalar(-sg);
+    for (const b of S.bodies) if (!b.fixed && b.brk) b.brk = b.leg === sg ? .01 + Math.random() * .04 : b.leg ? .1 + Math.random() * .06 : .05 + .28 * (1 - Math.abs(b.c.x + sg * S.legX) / (2 * S.legX)) + Math.random() * .06;
+  }
+  for (const b of S.bodies) { if (b.fixed) continue; b.st = 1; b.n = 0; b.t = 0; b.life = 0; b.fl = .3 + Math.random() * 1.3; S.left++; if (!b.live) { b.live = true; D.live.push(b); } }
+  const p = S.target.pos; dsSfx('collapse', 1.1, p); dsShake(p, .8, 340);
+  for (let k = 0; k < 10; k++) dsPuff(S.pivot, 16, 5, .13, 3); dsSparks(S.weak ? S.weak.pos : S.pivot, 40, 2, 26, 12, 3.2, 1.3, .3);
+  return true;
+}
+function dsLaneOK(D, s, th, hr, f) { // would a big block at (s, th) still leave a free lane at least 7.5 m wide across the surface?
+  let m = 0; const need = 7.5 / f.R, A = Math.min(f.A, PI);
+  dsIvL[m] = th - (hr + 1.2) / f.R; dsIvH[m++] = th + (hr + 1.2) / f.R;
+  for (const b of D.haz) { if (!b.big || m >= 40) continue; const g = mod(b.s - s + track.len / 2, track.len) - track.len / 2; if (Math.abs(g) > 14 + hr + b.hr) continue; dsIvL[m] = b.th - (b.hr + 1.2) / f.R; dsIvH[m++] = b.th + (b.hr + 1.2) / f.R; }
+  for (let a = -1; a < m; a++) { // a free gap can only start at the left edge or where a block ends
+    const lo = a < 0 ? -A : dsIvH[a]; if (lo >= A) continue; let hi = A;
+    for (let k = 0; k < m; k++) { if (dsIvL[k] <= lo + 1e-4 && dsIvH[k] > lo + 1e-4) { hi = lo; break; } if (dsIvL[k] > lo) hi = Math.min(hi, dsIvL[k]); }
+    if (hi - lo >= need) return true;
+  }
+  return false;
+}
+function dsRubble(D, src, big) { // one pooled block thrown out of a shattering body
+  const b = D.rub[D.rubNext]; D.rubNext = (D.rubNext + 1) % dsNRUB; if (b.hz) dsUnhaz(D, b);
+  if (big) b.h.set(2.3 + Math.random() * 1.2, 1.2 + Math.random() * .8, 1.9 + Math.random() * 1.2); else b.h.set(.5 + Math.random() * .9, .35 + Math.random() * .6, .5 + Math.random() * .9);
+  b.rad = b.h.length(); b.ext = Math.max(.6, Math.min(b.h.x, b.h.y, b.h.z)); b.hr = Math.max(b.h.x, b.h.z) * .9; b.big = big; b.S = src.S || null;
+  const p = b.parts[0]; p.lm.makeScale(b.h.x * 2, b.h.y * 2, b.h.z * 2); let col = dsPAL.conc; for (const sp of src.parts) if (sp.kind < 2) { col = sp.col; break; }
+  D.mesh[0].setColorAt(p.idx, p.col.copy(col).multiplyScalar(.42 + Math.random() * .3)); D.mesh[0].instanceColor.needsUpdate = true;
+  b.pos.set((Math.random() - .5) * src.h.x, (Math.random() - .5) * src.h.y, (Math.random() - .5) * src.h.z).applyQuaternion(src.q).add(src.pos);
+  rv(b.vel, big ? 8 : 18).addScaledVector(src.vel, .5); if (src.S) b.vel.addScaledVector(src.S.zAxis, (Math.random() - .5) * (big ? 22 : 30)); rv(b.w, big ? 3 : 9); b.q.set(Math.random() - .5, Math.random() - .5, Math.random() - .5, Math.random() - .5).normalize();
+  const L = track.locate(b.pos, src.i, dsLoc), f = L.f; dsF.copy(f.b).multiplyScalar(L.x / L.r).addScaledVector(f.n, -L.y / L.r); // start inside the channel and heading off the surface
+  if (Math.abs(L.th) <= f.A && L.r > f.R - b.ext - .3 && L.r < f.R + 8) b.pos.addScaledVector(dsF, f.R - b.ext - .3 - L.r);
+  b.vel.addScaledVector(dsF, -Math.max(0, b.vel.dot(dsF)) - 4 - Math.random() * (big ? 5 : 10));
+  b.st = 2; b.n = 0; b.t = 0; b.life = 0; b.i = L.i; b.fl = 0; if (!b.live) { b.live = true; D.live.push(b); }
+  return b;
+}
+function dsImpact(b, vr) { // dust, sparks, shake and sound for a body hitting the channel
+  const sz = clamp(b.rad / 6, .15, 1.2), hit = clamp(vr / 30, .2, 1.2);
+  for (let k = 0; k < 1 + sz * 4; k++) dsPuff(b.pos, b.rad, 4, .1 + .06 * sz, 2.6);
+  dsSparks(b.pos, 6 + sz * 22 | 0, b.rad * .5, 14 + vr * .4, 6, 3.2, 1.4, .3); dsSparks(b.pos, 4 + sz * 10 | 0, b.rad * .6, 10, 8, .4, .55, .6);
+  dsShake(b.pos, sz * hit * 1.5, 150 + b.rad * 18); dsSfx('debris', clamp(sz * hit * 1.4, .15, 1.3), b.pos);
+}
+function dsSettle(D, b, L, f) { // come to rest lying on the flattest side, then publish as a hazard
+  let best = -1, bk = 1, bs = 1; b.nrm.copy(dsE).negate();
+  for (let k = 0; k < 3; k++) { dsA.set(k === 0 ? 1 : 0, k === 1 ? 1 : 0, k === 2 ? 1 : 0).applyQuaternion(b.q); const d = dsA.dot(b.nrm), sc = Math.abs(d) / b.h.getComponent(k); if (sc > best) { best = sc; bk = k; bs = d < 0 ? -1 : 1; } }
+  dsA.set(bk === 0 ? bs : 0, bk === 1 ? bs : 0, bk === 2 ? bs : 0).applyQuaternion(b.q); dsQa.setFromUnitVectors(dsA, b.nrm); b.tq.copy(dsQa).multiply(b.q);
+  b.hk = b.h.getComponent(bk); b.hr = Math.max(bk === 0 ? 0 : b.h.x, bk === 1 ? 0 : b.h.y, bk === 2 ? 0 : b.h.z) * .9; b.big = b.hr >= 2;
+  b.s = L.s; b.th = L.th;
+  if (b.big && !dsLaneOK(D, b.s, b.th, b.hr, f)) { for (let k = 0; k < 3; k++) dsPuff(b.pos, b.rad, 4, .12, 2.5); dsSparks(b.pos, 14, b.rad * .5, 12, 6, .4, .55, .6); dsGone(D, b); return; }
+  b.tp.copy(b.pos).addScaledVector(dsE, b.ext).addScaledVector(b.nrm, b.hk * .82); // b.pos sits ext inside the surface here: drop onto it, slightly bedded in
+  b.st = 3; b.t = 0; b.vel.set(0, 0, 0); b.w.set(0, 0, 0); if (!b.life) b.life = 23 + Math.random() * 5; else if (b.life < .6) b.life = .6; dsGlow(D, b, .04); // a punted piece keeps its old clock
+  const h = b.hz || (b.hz = { s: 0, th: 0, r: 0, kind: 'debris', pos: b.pos, big: false }); h.s = b.s; h.th = b.th; h.r = b.hr; h.big = b.big;
+  SD.hazards.push(h); D.haz.push(b);
+}
+function dsStepBody(D, b, dt) { // returns true when the body is finished and leaves the live list
+  const S = b.S;
+  if (b.st === 1) { // still attached to the toppling structure
+    if (S.st !== 1) return true; if (S.ang < b.brk) return false;
+    dsPose(b); dsA.copy(b.pos).sub(S.pivot); b.vel.crossVectors(S.axis, dsA).multiplyScalar(S.om); rv(dsB, 3); b.vel.add(dsB).addScaledVector(S.zAxis, (Math.random() - .5) * (S.side ? 26 : 16)); rv(b.w, 1.8).addScaledVector(S.axis, S.om);
+    b.st = 2; b.t = 0; S.left--; dsSparks(b.pos, 5, b.rad * .6, 9, 2, .9, 2.2, 2.6); if (Math.random() < .5) dsPuff(b.pos, b.rad, 1, .07, 2.2);
+    return false;
+  }
+  if (b.st === 2) {
+    b.t += dt; b.vel.y -= dsGRAV * dt; b.pos.addScaledVector(b.vel, dt);
+    const wl = b.w.length(); if (wl > 1e-3) { dsQa.setFromAxisAngle(dsA.copy(b.w).divideScalar(wl), wl * dt); b.q.premultiply(dsQa); }
+    if (b.pos.y < D.water + 1) { dsF.copy(b.pos); dsF.y = D.water + 1; dsSparks(dsF, 5 + b.rad * 3 | 0, b.rad, 12, 16 + b.rad * 2, .5, .8, .9); if (b.rad > 2) dsPuff(dsF, b.rad, 7, .09, 2.4); dsGone(D, b); return true; }
+    if (b.t > 14) { dsGone(D, b); return true; }
+    if (b.rad > 3 && !b.rub && Math.random() < dt * 5) dsPuff(b.pos, b.rad, 1, .07, 2.2); // dust trail
+    if (b.rad > 1.6 && b.vel.y < -4) for (const c of SD.cars) { // falling masonry swats cars
+      const rr = Math.min(b.rad, 4) + 1.5; if (!(c.dsCool > 0) && c.pos.distanceToSquared(b.pos) < rr * rr) { c.dsCool = 1.2; c.drag = Math.max(c.drag, .5); SD.blast(c, dsA.copy(b.vel).multiplyScalar(.3).addScaledVector(c.n, 7), 5); dsSparks(c.pos, 20, 1, 16, 6, 3.2, 1.4, .3); for (const v of SD.views) if (v.car === c) v.shake = 1.2; dsSfx('debris', 1, c.pos); }
+    }
+    const L = track.locate(b.pos, b.i, dsLoc), f = L.f, r = L.r, R = f.R; b.i = L.i;
+    if (Math.abs(L.th) > f.A + .05) return false;
+    dsE.copy(f.b).multiplyScalar(L.x / r).addScaledVector(f.n, -L.y / r); const vr = b.vel.dot(dsE);
+    if (r > R + .15) { // outside the shell: only the curled-over wall near a pipe mouth can be hit from here
+      if (r - b.ext > R || vr >= 0) return false; b.pos.addScaledVector(dsE, R + b.ext - r); b.vel.addScaledVector(dsE, -1.3 * vr).multiplyScalar(.85); if (!b.n) { b.n = 1; dsImpact(b, -vr); } return false;
+    }
+    if (r + b.ext < R || vr <= 0) return false;
+    b.pos.addScaledVector(dsE, R - b.ext - r); const first = b.n === 0; b.n++;
+    if (first) {
+      dsImpact(b, vr);
+      if (!b.rub) {
+        if (b.rad < 2.2 || (b.keep && S.kept < 3 && dsLaneOK(D, L.s, L.th, b.hr, f))) { if (b.rad >= 2.2) S.kept++; }
+        else { // shatter into pooled rubble: at most a few big blocks per structure, and only where a lane stays open
+          b.vel.addScaledVector(dsE, -1.3 * vr).multiplyScalar(.7);
+          if (b.rad > 3.4 && S.bigs < (S.show ? 7 : 4) && dsLaneOK(D, L.s, clamp(L.th, -.5, .5), 3.2, f)) { S.bigs++; dsRubble(D, b, true); }
+          for (let k = b.rad > 3.4 ? 3 : 2; k > 0; k--) dsRubble(D, b, false);
+          dsGone(D, b); return true;
+        }
+      }
+      b.vel.addScaledVector(dsE, -1.32 * vr).multiplyScalar(.66); rv(dsA, 2.5); b.w.multiplyScalar(.4).add(dsA); return false;
+    }
+    if (Math.abs(L.th) <= Math.min(b.hr >= 2 ? .55 : .8, f.A * .7) && (vr < 9 || b.n > 2)) { dsSettle(D, b, L, f); return b.st === 6; }
+    b.vel.addScaledVector(dsE, -1.2 * vr); if (vr > 3) b.vel.multiplyScalar(.75); else b.vel.multiplyScalar(1 - 1.4 * dt); b.w.multiplyScalar(1 - 3 * dt); return false; // too steep to rest: slide and tumble down the wall
+  }
+  if (b.st === 3) { // easing flat onto the surface
+    b.t += dt; const k = 1 - Math.exp(-16 * dt); b.pos.lerp(b.tp, k); b.q.slerp(b.tq, k);
+    if (b.t > .35) { b.pos.copy(b.tp); b.q.copy(b.tq); b.st = 4; dsWrite(D, b); return true; }
+    return false;
+  }
+  if (b.st === 5) { b.t += dt; b.pos.addScaledVector(b.nrm, -(b.hk * 2 + .6) / 2.4 * dt); if (b.t > 2.4) { dsGone(D, b); return true; } return false; } // sinking away
+  return true;
+}
+function dsHazStep(D, dt) { // settled debris: lifetime and car contact
+  for (let k = D.haz.length - 1; k >= 0; k--) {
+    const b = D.haz[k]; if (b.st !== 3 && b.st !== 4) continue;
+    if ((b.life -= dt) <= 0) { b.life = 0; dsUnhaz(D, b); b.st = 5; b.t = 0; if (!b.live) { b.live = true; D.live.push(b); } continue; }
+    for (const c of SD.cars) {
+      const rr = b.hr + 1.6; if (Math.abs(c.pos.x - b.pos.x) > rr || c.pos.distanceToSquared(b.pos) > rr * rr) continue;
+      if (!b.big) { // small debris: heavy drag, and the piece is punted down the channel
+        c.drag = Math.max(c.drag, .8); dsUnhaz(D, b); b.st = 2; b.n = 1; b.t = 0; rv(b.vel, 5).addScaledVector(c.vel, .55).addScaledVector(c.n, 6 + Math.random() * 6); rv(b.w, 9); if (!b.live) { b.live = true; D.live.push(b); }
+        dsSparks(b.pos, 8, .6, 10, 4, 3.2, 1.4, .3); dsSfx('debris', .35, b.pos); break;
+      }
+      const sp = c.vel.length();
+      if (c.on && sp > 30 && !(c.dsCool > 0)) { // big block at speed: launched and tumbling
+        c.dsCool = 1.2; c.drag = Math.max(c.drag, .6); SD.blast(c, dsA.copy(c.vel).multiplyScalar(-.3).addScaledVector(c.n, 11 + sp * .05), 5);
+        dsSparks(c.pos, 30, 1, 20, 6, 3.2, 1.4, .3); dsPuff(b.pos, b.rad, 4, .1, 2); for (const v of SD.views) if (v.car === c) v.shake = 1.2; dsSfx('debris', 1, b.pos); b.life -= 7;
+      } else if (c.on) { const sg = c.th >= b.th ? 1 : -1; c.th += sg * 10 * dt / track.R[c.i]; if (c.vs > 14) c.vs *= 1 - 2.5 * dt; c.drag = Math.max(c.drag, .2); } // slow: shouldered round it
+    }
+  }
+}
+function dsTriggers(D, dt) {
+  const R = SD.race, len = track.len;
+  for (const c of SD.cars) if (c.dsCool > 0) c.dsCool -= dt;
+  for (const S of D.structs) { // a fast car riding the lip takes out the marked brace
+    if (S.st || !S.weak) continue;
+    for (const c of SD.cars) {
+      if (!c.on || Math.abs(c.vs) < 38 || c.th * S.weak.sg < S.A - 2.4 / track.R[S.i]) continue; const g = mod(S.s - c.s + len / 2, len) - len / 2; if (Math.abs(g) > 3.2) continue;
+      c.vs *= .8; c.drag = Math.max(c.drag, .3); c.scrape = Math.max(c.scrape, 30); dsCollapse(S, null); break;
+    }
+  }
+  if (!R || R.phase === 'count' || !R.order.length) return;
+  const lead = R.order[0], reach = Math.max(150, lead.vs * 2.5);
+  if (R.demo) { // attract mode: things come down now and then, and are rebuilt once the pack is far away
+    for (const S of D.structs) {
+      const g = mod(S.s - lead.s + len / 2, len) - len / 2;
+      if (S.st === 2) { if ((S.t += dt) > 40 && Math.abs(g) > 400) dsRestore(D, S); }
+      else if (!S.st) { if (g > 40 && g < reach) { if (S.arm) { S.arm = false; if (Math.random() < (S.show ? .5 : .22)) dsCollapse(S, null); } } else if (g < -30 || g > reach + 80) S.arm = true; }
+    }
+    return;
+  }
+  const S = D.show; // scripted: the showpiece comes down on the final lap as the leader bears in
+  if (S && !S.st && !D.scripted && !lead.finished && lead.lap >= R.laps) { const g = mod(S.s - lead.s + len / 2, len) - len / 2; if (g > 30 && g < reach) { D.scripted = true; dsCollapse(S, null); } }
+}
+
+/* ---------- wiring ---------- */
+SD.on('track', tr => { if (dsCur) scene.remove(dsCur.group); dsCur = tr.dsSet || (tr.dsSet = dsBuild(tr)); scene.add(dsCur.group); dsReset(dsCur); SD.targets = dsCur.targets; });
+SD.on('raceSetup', () => { if (dsCur) dsReset(dsCur); for (const c of SD.pool) c.dsCool = 0; });
+SD.on('explosion', (pos, radius) => {
+  const D = dsCur; if (!D || !pos) return; const rad = radius || 12;
+  for (const S of D.structs) { if (S.st) continue; for (const p of S.probes) if (p.distanceTo(pos) < rad + 10) { dsCollapse(S, pos); break; } }
+  for (let k = D.haz.length - 1; k >= 0; k--) { const b = D.haz[k]; if (b.pos.distanceTo(pos) > rad + b.hr) continue; dsSparks(b.pos, 16, b.rad * .5, 22, 8, 3.2, 1.4, .3); dsPuff(b.pos, b.rad, 5, .12, 2); dsGone(D, b); }
+});
+SD.on('step', dt => {
+  const D = dsCur; if (!D) return; if (dsSfxT > 0) dsSfxT -= dt;
+  dsTriggers(D, dt);
+  for (const S of D.structs) {
+    if (S.st !== 1) continue;
+    S.om += S.k * Math.sin(S.ang + S.lean) * dt; S.ang += S.om * dt; S.t += dt;
+    if ((S.rum -= dt) < 0) { S.rum = .1; dsPuff(S.pivot, 14, 4, .09, 2.6); dsSparks(S.pivot, 4, 4, 14, 6, 3.2, 1.4, .3); dsShake(S.pivot, .4, 280); }
+    if (S.left <= 0) { S.st = 2; S.t = 0; }
+  }
+  for (let k = D.live.length - 1; k >= 0; k--) { const b = D.live[k]; if (dsStepBody(D, b, dt)) { D.live[k] = D.live[D.live.length - 1]; D.live.pop(); b.live = false; } }
+  dsHazStep(D, dt);
+});
+SD.on('frame', dt => {
+  const D = dsCur; if (!D) return; dsT += dt;
+  for (const b of D.live) {
+    if (b.st === 6) continue; if (b.st === 1) dsPose(b); dsWrite(D, b);
+    if (b.fl > 0) { b.fl -= dt; dsGlow(D, b, b.fl > 0 ? (Math.random() < .55 ? 1 : .08) : .04); }
+  }
+  for (const e of D.pulse) { // beacons blink, the weak brace flashes, flares flicker
+    if (e.S.st) continue; const p = e.p, k = e.mode === 1 ? (Math.sin(dsT * 7 + e.ph) > 0 ? 1.15 : .3) : e.mode === 2 ? ((dsT * .9 + e.ph) % 1 < .45 ? 1 : .12) : .65 + Math.random() * .5;
+    D.mesh[2].setColorAt(p.idx, dsCol.copy(p.col).multiplyScalar(p.k * k));
+  }
+  D.mesh[2].instanceColor.needsUpdate = true;
+  if (D.dirty) { D.dirty = false; for (const m of D.mesh) m.instanceMatrix.needsUpdate = true; }
+  for (let i = 0; i < dsNDUST; i++) { // dust: quick fade in, slow drift and fade out
+    const o = i * 3; if (dsDL[i] <= 0) { dsDC[o] = dsDC[o + 1] = dsDC[o + 2] = 0; continue; }
+    const u = Math.max(0, (dsDL[i] -= dt) / dsDM[i]), a = Math.min(1, (1 - u) * 7) * u * dsDB[i], dr = 1 - 1.2 * dt;
+    dsDV[o] *= dr; dsDV[o + 1] *= dr; dsDV[o + 2] *= dr; dsDP[o] += dsDV[o] * dt; dsDP[o + 1] += dsDV[o + 1] * dt; dsDP[o + 2] += dsDV[o + 2] * dt;
+    dsDC[o] = .55 * a; dsDC[o + 1] = .66 * a; dsDC[o + 2] = .7 * a;
+  }
+  dsDustGeo.attributes.position.needsUpdate = true; dsDustGeo.attributes.color.needsUpdate = true;
+});
+SD.dsCollapse = t => dsCollapse(t && t.ds ? t.ds : dsCur && dsCur.structs[t | 0], null); // direct hook for weapons and tests: pass an SD.targets entry or an index
 /* ================= input: up to 4 players on one keyboard, gamepads, touch for player 1 =================
    Contract: on every 'drive' event fill car.input for human cars that are not car.auto.
    Keyboard: player k always owns key cluster KEYMAPS[k]. Solo, player 1 also gets the arrow cluster, Space (boost) and E (fire).
@@ -1204,27 +2207,330 @@ SD.on('drive', () => {
     inp.steer = clamp(steer, -1, 1); inp.gas = gas; inp.brake = brake; inp.boost = boost; inp.fire = fire;
   }
 });
-/* ================= audio (synth engine + wind, no music) ================= */
-let ac = null, soundOn = true, eng = null;
-function initAudio() {
-  if (ac || !soundOn) return; const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
-  ac = new AC(); const master = ac.createGain(); master.gain.value = .3; master.connect(ac.destination);
-  const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.Q.value = 3; const eg = ac.createGain(); eg.gain.value = .5; lp.connect(eg); eg.connect(master);
-  const o1 = ac.createOscillator(), o2 = ac.createOscillator(); o1.type = 'sawtooth'; o2.type = 'square'; const g2 = ac.createGain(); g2.gain.value = .4; o1.connect(lp); o2.connect(g2); g2.connect(lp); o1.start(); o2.start();
-  const nb = ac.createBuffer(1, ac.sampleRate * 2, ac.sampleRate), d = nb.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
-  const ns = ac.createBufferSource(); ns.buffer = nb; ns.loop = true; const bp = ac.createBiquadFilter(); bp.type = 'bandpass'; bp.Q.value = .6; const wg = ac.createGain(); wg.gain.value = 0; ns.connect(bp); bp.connect(wg); wg.connect(master); ns.start();
-  eng = { master, lp, o1, o2, bp, wg, nb };
+/* ================= audio: synthesized soundscape (Web Audio only: no files, no requests, no music) =================
+   Voices: 4 player engines (turbine whine, core, tread rumble, intake roar, afterburner, overrun, wind, ceiling tone, lip scrape),
+   3 pooled rival engines (nearest other cars, level by distance, pitch by closing speed), ambience (rain, pipe drone, thunder),
+   10 one-shot strips (8 world + 2 race cues). Every voice ends in a strip: level -> pan -> dry send + wet send.
+   Buses: dry + convolver return -> master -> compressor -> trim -> soft clip -> destination.
+   Everything hangs off a graph object g (g.x is the context) so the same code renders in an OfflineAudioContext: see SD.au and test/audio.py.
+   All persistent nodes are built once in auBuild. One-shots add a few short-lived source nodes that stop and disconnect themselves. */
+let ac = null, soundOn = true, auG = null, auDead = false;
+const AU_LIVE = .62, AU_TITLE = .2, AU_FX = .85; // master level while racing, on the title screen, and the one-shot bus trim
+
+/* ---- small node helpers ---- */
+const auGn = (x, v, dst) => { const n = x.createGain(); n.gain.value = v; if (dst) n.connect(dst); return n; };
+const auBq = (x, type, f, q, dst) => { const n = x.createBiquadFilter(); n.type = type; n.frequency.value = f; n.Q.value = q; if (dst) n.connect(dst); return n; };
+const auKr = p => { try { p.automationRate = 'k-rate'; } catch (e) {} return p; }; // one value per render block: plenty for smoothed pitch and cutoff moves, and far cheaper
+const auOs = (x, type, f, dst) => { const o = x.createOscillator(); o.type = type; o.frequency.value = f; auKr(o.frequency); auKr(o.detune); o.connect(dst); o.start(); return o; };
+const auLoop = (x, buf, rate) => { const s = x.createBufferSource(); s.buffer = buf; s.loop = true; s.playbackRate.value = rate; s.start(0, Math.random() * (buf.duration - .2)); return s; };
+const auFan = (src, a, b, c, d) => { src.connect(a); if (b) src.connect(b); if (c) src.connect(c); if (d) src.connect(d); };
+function auPan(x, dst) { // StereoPanner, or a plain gain with an inert pan param where it is missing
+  const n = x.createStereoPanner ? x.createStereoPanner() : auGn(x, 1); if (!n.pan) n.pan = { value: 0, setTargetAtTime() {}, setValueAtTime() {} };
+  if (dst) n.connect(dst); return n;
 }
-function thump(str) { if (!eng || !soundOn) return; const s = ac.createBufferSource(); s.buffer = eng.nb; const f = ac.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 160; const g = ac.createGain(), t = ac.currentTime; g.gain.setValueAtTime(clamp(str, 0, 1.5), t); g.gain.exponentialRampToValueAtTime(.001, t + .35); s.connect(f); f.connect(g); g.connect(eng.master); s.start(t, Math.random()); s.stop(t + .4); }
-function setSound(on) { soundOn = on; const b = $('#b-sound'); b.textContent = on ? 'Sound on' : 'Sound off'; b.setAttribute('aria-pressed', on); if (eng) eng.master.gain.value = on ? .3 : 0; }
-function updateAudio(live) {
-  const car = SD.views[0] && SD.views[0].car; if (!eng || !car) return; const sp = car.vel.length(); const t = ac.currentTime, f = 48 + sp * 1.9 + (car.boosting ? 40 : 0) + car.gas * 14;
-  eng.o1.frequency.setTargetAtTime(f, t, .06); eng.o2.frequency.setTargetAtTime(f * .503, t, .06); eng.lp.frequency.setTargetAtTime(300 + sp * 26 + car.gas * 500, t, .08);
-  eng.bp.frequency.setTargetAtTime(500 + sp * 14, t, .1); eng.wg.gain.setTargetAtTime(live ? Math.min(.9, sp * sp / 9000) : 0, t, .1);
-  eng.master.gain.setTargetAtTime(soundOn ? (live ? .3 : .08) : 0, t, .1);
+// param wrapper: remembers the last target so the per-frame update only talks to the audio thread when a value really moved
+const auW = p => ({ p, v: p.value });
+const auWk = p => auW(auKr(p));
+function auTo(w, v, t, tc) { if (Math.abs(v - w.v) > 1e-4 + Math.abs(w.v) * .004) { w.v = v; w.p.setTargetAtTime(v, t, tc); } }
+const auSm = x => x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x);
+
+function auNoise(x, secs, brown) { // white, or brown (leaky integrator, sub-bass removed) with the drift taken out so the loop point is seamless
+  const n = Math.floor(x.sampleRate * secs), b = x.createBuffer(1, n, x.sampleRate), d = b.getChannelData(0); let l = 0, m = 0;
+  for (let i = 0; i < n; i++) { const w = Math.random() * 2 - 1; if (brown) { l = (l + .02 * w) / 1.02; m += (l - m) * .004; d[i] = (l - m) * 4.5; } else d[i] = w; }
+  if (brown) { const dl = d[n - 1] - d[0]; for (let i = 0; i < n; i++) d[i] -= dl * i / n; }
+  return b;
+}
+function auImpulse(x) { // concrete pipe: dense decaying noise that darkens over time, plus slap echoes off the far wall
+  const sr = x.sampleRate, n = Math.floor(sr * 2.6), b = x.createBuffer(2, n, sr);
+  for (let ch = 0; ch < 2; ch++) {
+    const d = b.getChannelData(ch); let lp = 0;
+    for (let i = 0; i < n; i++) { const t = i / sr; lp += (Math.random() * 2 - 1 - lp) * (.1 + .9 * Math.exp(-t * 2.4)); d[i] = lp * Math.exp(-t * 2.5) * Math.min(1, t / .012); }
+    for (let e = 1; e < 7; e++) { const at = Math.floor(e * (.057 + ch * .006) * sr); for (let i = 0; i < 120; i++) d[at + i] += (Math.random() * 2 - 1) * .55 / e * (1 - i / 120); }
+  }
+  return b;
+}
+function auCurve() { // soft clip: linear below .5, tanh shoulder above, never reaches .87
+  const n = 2049, c = new Float32Array(n);
+  for (let i = 0; i < n; i++) { const v = i / (n - 1) * 2 - 1, a = Math.abs(v); c[i] = Math.sign(v) * (a < .5 ? a : .5 + .45 * Math.tanh((a - .5) / .45)); }
+  return c;
 }
 
-SD.sfx = (name, gain) => thump(gain === undefined ? .5 : gain); // audio module contract: named one-shot, gain 0..1.5
+/* ---- graph ---- */
+function auStrip(g, v) { // level -> pan -> dry + wet sends. The sends only reach the buses while the strip is plugged, so idle voices cost nothing
+  const x = g.x; v.out = auGn(x, 0); v.pan = auPan(x); v.out.connect(v.pan); v.dry = auGn(x, 1); v.wet = auGn(x, 0); v.pan.connect(v.dry); v.pan.connect(v.wet);
+  v.plug = false; v.off = 0; v.P = { lvl: auW(v.out.gain), pan: auW(v.pan.pan), dry: auW(v.dry.gain), wet: auW(v.wet.gain) }; return v;
+}
+function auPlug(g, v, on) { if (v.plug === on) return; v.plug = on; if (on) { v.dry.connect(g.dry); v.wet.connect(g.rev); } else { v.dry.disconnect(); v.wet.disconnect(); } }
+
+function auPlayer(g) {
+  const x = g.x, v = auStrip(g, { rpm: .08 }), o = v.out, P = v.P;
+  const wn = auLoop(x, g.nz, 1), bn = auLoop(x, g.nb, 1), slow = auLoop(x, g.nz, .0012), mid = auLoop(x, g.nz, .004), fast = auLoop(x, g.nz, .03); // the slowed loops are random LFOs
+  // core: two saws a few cents apart plus a sub-octave square, through a lowpass that opens with revs and throttle
+  const cl = auBq(x, 'lowpass', 300, 2.2), cg = auGn(x, .1, o); cl.connect(cg);
+  const o1 = auOs(x, 'sawtooth', 40, cl), o3 = auOs(x, 'sawtooth', 40, cl), o2 = auOs(x, 'square', 20, auGn(x, .4, cl)); o3.detune.value = 11;
+  // turbine whine: a sine and a blade-pass partial
+  const wg = auGn(x, 0, o), w1 = auOs(x, 'sine', 500, wg), w2 = auOs(x, 'triangle', 750, auGn(x, .28, wg));
+  const dr = auGn(x, 9), dw = auGn(x, 6); auFan(slow, dr, dw); auFan(dr, o1.detune, o3.detune); auFan(dw, w1.detune, w2.detune); // a few cents of random drift so nothing sits dead steady
+  // belt and tread rumble: lowpassed brown noise chopped at the link rate
+  const rg = auGn(x, 0, o), ra = auGn(x, .55, rg), rl = auBq(x, 'lowpass', 90, .9, ra), tl = auOs(x, 'triangle', 8, auGn(x, .45, ra.gain)); bn.connect(rl);
+  // intake roar
+  const og = auGn(x, 0, o), ob = auBq(x, 'bandpass', 500, .9, og);
+  // afterburner: low roar plus flame hiss, fluttering
+  const ag = auGn(x, 0, o), aa = auGn(x, .65, ag), al = auBq(x, 'lowpass', 420, 1.6, aa), ah = auBq(x, 'bandpass', 2400, .6, auGn(x, .25, aa)); mid.connect(auGn(x, .5, aa.gain));
+  // lift-off overrun: resonant burble
+  const vg = auGn(x, 0, o), va = auGn(x, .45, vg), vb = auBq(x, 'bandpass', 600, 4.5, va); slow.connect(auGn(x, .9, va.gain));
+  // wind
+  const ng = auGn(x, 0, o), nb = auBq(x, 'bandpass', 400, .55, ng);
+  // hollow tone while running on the ceiling: two narrow resonances
+  const hg = auGn(x, 0, o), h1 = auBq(x, 'bandpass', 150, 11, hg), h2 = auBq(x, 'bandpass', 355, 8, auGn(x, .6, hg));
+  // lip scrape and sparks
+  const sg = auGn(x, 0, o), sa = auGn(x, .5, sg), sb = auBq(x, 'bandpass', 5200, 1.8, sa), sr = auBq(x, 'bandpass', 3150, 14, auGn(x, .5, sa)), sh = auBq(x, 'highpass', 2600, .7); fast.connect(auGn(x, .8, sa.gain));
+  auFan(sh, sb, sr); auFan(wn, ob, al, ah, vb); auFan(wn, nb, h1, h2, sh);
+  P.f1 = auW(o1.frequency); P.f2 = auW(o2.frequency); P.f3 = auW(o3.frequency); P.cf = auWk(cl.frequency); P.cg = auW(cg.gain); P.w1 = auW(w1.frequency); P.w2 = auW(w2.frequency); P.wg = auW(wg.gain);
+  P.rf = auWk(rl.frequency); P.tf = auW(tl.frequency); P.rg = auW(rg.gain); P.of = auWk(ob.frequency); P.og = auW(og.gain); P.ag = auW(ag.gain); P.vf = auWk(vb.frequency); P.vg = auW(vg.gain);
+  P.nf = auWk(nb.frequency); P.ng = auW(ng.gain); P.h1 = auWk(h1.frequency); P.h2 = auWk(h2.frequency); P.hg = auW(hg.gain); P.sg = auW(sg.gain);
+  return v;
+}
+// one frame of a player engine. sp m/s, gas 0..1, boost/on booleans, ceil/scr/wet 0..1, pan -1..1, lvl 0..1, t context time, dt seconds since the last call
+function auDrive(v, sp, gas, boost, on, ceil, scr, wet, pan, lvl, t, dt) {
+  const P = v.P, s01 = clamp(sp / 100, 0, 1.25), s1 = Math.min(1, s01), bo = boost ? 1 : 0;
+  const tgt = .08 + s01 * .7 + gas * (.14 + .12 * (1 - s1)) + bo * .1, fall = tgt < v.rpm;
+  v.rpm += (tgt - v.rpm) * (1 - Math.exp(-dt * (fall ? 2.2 : 5)));
+  const r = v.rpm, over = fall ? clamp((r - tgt) * 7, 0, 1) * Math.min(1, s01 * 2) * (1 - gas) : 0;
+  const f0 = 34 + 120 * r, fw = 430 * Math.pow(2, r * 2.6) * (1 + bo * .05), hf = 140 + sp * .5;
+  auTo(P.lvl, lvl, t, .08); auTo(P.pan, pan, t, .1); auTo(P.dry, 1 - .3 * wet, t, .3); auTo(P.wet, .55 * wet, t, .3);
+  auTo(P.f1, f0, t, .05); auTo(P.f2, f0 * .5, t, .05); auTo(P.f3, f0, t, .05); auTo(P.cf, 150 + 1400 * r * (.4 + .6 * gas) + bo * 400, t, .07); auTo(P.cg, .07 + .045 * gas + .03 * r, t, .07);
+  auTo(P.w1, fw, t, .06); auTo(P.w2, fw * 1.502, t, .06); auTo(P.wg, .008 + .045 * Math.pow(r, 1.6), t, .08);
+  auTo(P.rf, 60 + sp * 2.4, t, .1); auTo(P.tf, 5 + sp * .8, t, .08); auTo(P.rg, on ? Math.min(1, sp / 30) * (.3 + .3 * s1) : 0, t, .06);
+  auTo(P.of, 320 + 1500 * r, t, .08); auTo(P.og, gas * (.08 + .3 * r), t, .07);
+  auTo(P.ag, bo, t, bo ? .035 : .28);
+  auTo(P.vf, 380 + 800 * r, t, .08); auTo(P.vg, over * .7, t, over * .7 > P.vg.v ? .04 : .22);
+  auTo(P.nf, 260 + sp * 15, t, .12); auTo(P.ng, s1 * s1 * (on ? .32 : .42), t, .12);
+  auTo(P.h1, hf, t, .12); auTo(P.h2, hf * 2.37, t, .12); auTo(P.hg, ceil * (.2 + .8 * s1) * 2.2, t, .15);
+  auTo(P.sg, scr * .28, t, .025);
+}
+
+function auRival(g) {
+  const x = g.x, v = auStrip(g, { car: null, freeAt: 0, fresh: false }), o = v.out, P = v.P, wn = auLoop(x, g.nz, 1);
+  const cl = auBq(x, 'lowpass', 400, 1.8, auGn(x, .16, o)), o1 = auOs(x, 'sawtooth', 60, cl), o2 = auOs(x, 'square', 30, auGn(x, .4, cl));
+  const wg = auGn(x, .02, o), w1 = auOs(x, 'sine', 900, wg), ob = auBq(x, 'bandpass', 700, .8, auGn(x, .14, o)); wn.connect(ob);
+  P.f1 = auW(o1.frequency); P.f2 = auW(o2.frequency); P.cf = auWk(cl.frequency); P.w1 = auW(w1.frequency); P.wg = auW(wg.gain); P.of = auWk(ob.frequency);
+  return v;
+}
+// r revs 0..1.2, dist metres, dop doppler ratio, tc smoothing (short when the voice was just handed a new car)
+function auRivalDrive(v, r, dist, dop, pan, wet, lvl, t, tc) {
+  const P = v.P, f0 = (34 + 120 * r) * dop, near = 1 / (1 + dist / 45);
+  auTo(P.lvl, lvl / (1 + dist * dist / 260), t, .07); auTo(P.pan, pan, t, .08); auTo(P.dry, 1 - .3 * wet, t, .3); auTo(P.wet, .7 * wet, t, .3);
+  auTo(P.f1, f0, t, tc); auTo(P.f2, f0 * .5, t, tc); auTo(P.cf, (220 + 1700 * r) * dop * near, t, tc);
+  auTo(P.w1, 430 * Math.pow(2, r * 2.6) * dop, t, tc); auTo(P.wg, .05 * r * near, t, .1); auTo(P.of, (320 + 1500 * r) * dop, t, tc);
+}
+
+function auAmbience(g) {
+  const x = g.x, a = g.amb = {}, n1 = auLoop(x, g.nz, 1), n2 = auLoop(x, g.nz, .93), bn = auLoop(x, g.nb, 1), sl = auLoop(x, g.nz, .0005);
+  // rain: two decorrelated hiss bands left and right, plus patter on concrete that gusts slowly
+  const rg = auGn(x, 0, g.dry), pl = auPan(x, rg), pr = auPan(x, rg), pa = auGn(x, .5, rg); pl.pan.value = -.75; pr.pan.value = .75;
+  n1.connect(auBq(x, 'bandpass', 5600, .5, pl)); n2.connect(auBq(x, 'bandpass', 4300, .5, pr)); n2.connect(auBq(x, 'bandpass', 950, .8, pa)); sl.connect(auGn(x, .4, pa.gain));
+  // closed pipe: low drone of distant water, mostly through the reverb
+  const dg = auGn(x, 0, g.dry), da = auGn(x, .7, dg); bn.connect(auBq(x, 'bandpass', 130, .8, da)); n2.connect(auBq(x, 'bandpass', 520, .6, auGn(x, .04, da))); sl.connect(auGn(x, .3, da.gain)); dg.connect(auGn(x, .4, g.rev));
+  // thunder: rumble (brown noise, closing lowpass) and crack (highpassed white). Envelopes are scheduled by auThunder
+  const tg = auGn(x, 0, g.dry), tl = auBq(x, 'lowpass', 700, .6, tg), kg = auGn(x, 0, g.dry); bn.connect(auGn(x, .6, tl)); n1.connect(auBq(x, 'highpass', 900, .5, kg));
+  tg.connect(auGn(x, .25, g.rev)); kg.connect(auGn(x, .2, g.rev));
+  a.rain = auW(rg.gain); a.drone = auW(dg.gain); a.tg = tg.gain; a.tl = tl.frequency; a.kg = kg.gain;
+}
+function auThunder(g, t, amt) { // amt 0..1: full in the open channel, muffled inside a pipe
+  const a = g.amb, p = a.tg, k = a.kg; g.thEnd = t + 4.8;
+  a.tl.cancelScheduledValues(t); a.tl.setValueAtTime(300 + 900 * amt, t); a.tl.exponentialRampToValueAtTime(110, t + 3.5);
+  k.cancelScheduledValues(t); k.setValueAtTime(0, t); k.linearRampToValueAtTime(.3 * amt * amt, t + .008); k.exponentialRampToValueAtTime(1e-4, t + .5 + Math.random() * .4); k.linearRampToValueAtTime(0, t + 1);
+  p.cancelScheduledValues(t); p.setValueAtTime(0, t); p.linearRampToValueAtTime(amt, t + .05);
+  for (let i = 1; i < 6; i++) p.linearRampToValueAtTime(amt * (.2 + Math.random() * .7) * (1 - i / 6.5), t + i * .62 + Math.random() * .25);
+  p.linearRampToValueAtTime(0, t + 4.6);
+}
+
+function auBuild(x) {
+  const g = { x, nz: auNoise(x, 2, false), nb: auNoise(x, 3, true), pl: [], rv: [], slot: [], load: 0, loadT: 0, wetAvg: 0, thEnd: 0, fi: 0 };
+  g.clip = x.createWaveShaper(); g.clip.curve = auCurve(); g.clip.connect(x.destination);
+  g.trim = auGn(x, .73, g.clip); // undoes the compressor's built-in makeup gain and leaves headroom
+  const c = g.comp = x.createDynamicsCompressor(); c.threshold.value = -10; c.knee.value = 6; c.ratio.value = 12; c.attack.value = .003; c.release.value = .2; c.connect(g.trim);
+  g.master = auGn(x, 0, c); g.mW = auW(g.master.gain); g.dry = auGn(x, 1, g.master);
+  g.conv = x.createConvolver(); g.conv.buffer = auImpulse(x); g.conv.connect(auGn(x, 1.8, g.master)); g.rev = auGn(x, 1, g.conv);
+  for (let k = 0; k < 4; k++) g.pl.push(auPlayer(g));
+  for (let k = 0; k < 3; k++) g.rv.push(auRival(g));
+  for (let k = 0; k < 10; k++) { const s = auStrip(g, { until: 0, sh: null, pr: 0 }); s.out.gain.value = 1; auPlug(g, s, true); g.slot.push(s); } // 0..7 world, 8..9 race cues
+  auAmbience(g); return g;
+}
+
+/* ---- one-shots ----
+   A shot is a few enveloped sources into one shot gain on a strip. Sources stop themselves; the last one to end unhooks the shot gain. */
+function auEnv(p, t, d, pk, a, h) { // attack a, hold h, exponential fall, silent at t + d
+  p.setValueAtTime(0, t); p.linearRampToValueAtTime(pk, t + a); if (h) p.setValueAtTime(pk, t + a + h);
+  p.exponentialRampToValueAtTime(Math.max(pk * .003, 1e-5), t + d - .012); p.linearRampToValueAtTime(0, t + d);
+}
+function auEnd(sh, src, e, t, d, off) {
+  sh.n++; if (t + d > sh.end) sh.end = t + d; src.onended = () => { e.disconnect(); if (!--sh.n) sh.sg.disconnect(); };
+  if (off === undefined) src.start(t); else src.start(t, off); src.stop(t + d + .03);
+}
+function auT(g, sh, type, f0, f1, t, d, pk, a, h) { // tone gliding f0 -> f1
+  const x = g.x, o = x.createOscillator(), e = auGn(x, 0, sh.sg); o.type = type; o.frequency.setValueAtTime(f0, t); if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(f1, t + d);
+  auEnv(e.gain, t, d, pk, a, h); o.connect(e); auEnd(sh, o, e, t, d); return o;
+}
+function auN(g, sh, type, f0, f1, q, t, d, pk, a, h, brown) { // filtered noise, filter sweeping f0 -> f1
+  const x = g.x, s = x.createBufferSource(), e = auGn(x, 0, sh.sg), f = auBq(x, type, f0, q, e); s.buffer = brown ? g.nb : g.nz; s.loop = true; s.connect(f);
+  f.frequency.setValueAtTime(f0, t); if (f1 !== f0) f.frequency.exponentialRampToValueAtTime(f1, t + d);
+  auEnv(e.gain, t, d, pk, a, h); auEnd(sh, s, e, t, d, Math.random() * 1.5);
+}
+const auRec = (f, gap, ref, pr, def) => ({ f, gap, ref, pr, def, last: -9 }); // recipe, min seconds between plays, distance for half power, priority, default gain
+const auFx = {
+  thump: auRec((g, s, t, v) => { auT(g, s, 'sine', 120, 40, t, .26, v * .9, .004); auN(g, s, 'lowpass', 500, 90, .7, t, .2, v * .7, .003); }, .07, 18, 1, .5),
+  bump: auRec((g, s, t, v) => { auN(g, s, 'bandpass', 1100, 700, 4, t, .14, v * 1.6, .002); auT(g, s, 'triangle', 310, 180, t, .12, v * .5, .002); }, .07, 18, 1, .5),
+  pickup: auRec((g, s, t, v) => { auT(g, s, 'triangle', 520, 1680, t, .17, v * .3, .005, .05); auN(g, s, 'bandpass', 5200, 8000, 3, t, .22, v * .14, .01, .02); }, .05, 25, 2, .8),
+  missile: auRec((g, s, t, v) => { auN(g, s, 'bandpass', 420, 3400, 1.4, t, .6, v * 1.2, .03, .12); auT(g, s, 'sawtooth', 210, 70, t, .45, v * .2, .01, .05); }, .06, 35, 2, .8),
+  lock: auRec((g, s, t, v) => { for (let k = 0; k < 2; k++) auT(g, s, 'square', 1480, 1480, t + k * .11, .075, v * .18, .004, .045); }, .2, 25, 2, .8),
+  explosion: auRec((g, s, t, v) => { auN(g, s, 'lowpass', 2600, 90, .5, t, 1.5, v, .004, .05); auT(g, s, 'sine', 82, 26, t, 1, v * .9, .004, .06);
+    auN(g, s, 'highpass', 1400, 1400, .5, t, .09, v * .5, .001); auN(g, s, 'bandpass', 300, 120, .8, t + .08, 1.6, v * .6, .2, .1, true); }, .09, 70, 3, 1),
+  shield: auRec((g, s, t, v) => { auT(g, s, 'triangle', 170, 340, t, .5, v * .25, .08, .2); auN(g, s, 'bandpass', 1500, 5200, 7, t, .5, v * .4, .1, .15); }, .1, 25, 2, .8),
+  shieldHit: auRec((g, s, t, v) => { auT(g, s, 'sine', 1240, 1212, t, .3, v * .2, .002); auT(g, s, 'sine', 1867, 1840, t, .22, v * .14, .002); auT(g, s, 'sine', 2713, 2690, t, .15, v * .1, .002);
+    auN(g, s, 'highpass', 3000, 3000, .7, t, .04, v * .3, .001); }, .06, 25, 1, .8),
+  mine: auRec((g, s, t, v) => { auT(g, s, 'sine', 160, 70, t, .1, v * .6, .003); auN(g, s, 'bandpass', 900, 900, 3, t, .05, v * .3, .002); auT(g, s, 'square', 2100, 2100, t + .14, .04, v * .09, .003, .02); }, .06, 25, 2, .8),
+  shock: auRec((g, s, t, v) => { const o = auT(g, s, 'sawtooth', 900, 900, t, .42, v * .15, .004, .2); for (let k = 1; k < 14; k++) o.frequency.setValueAtTime(260 + Math.random() * 1700, t + k * .03);
+    auT(g, s, 'square', 100, 100, t, .4, v * .11, .005, .25); auN(g, s, 'highpass', 3500, 3500, .7, t, .4, v * .2, .003, .2); }, .08, 30, 2, .8),
+  surge: auRec((g, s, t, v) => { auN(g, s, 'bandpass', 260, 2600, 2, t, .7, v * 1.1, .25, .15); auT(g, s, 'sawtooth', 55, 230, t, .6, v * .2, .2, .15); }, .1, 30, 2, .8),
+  collapse: auRec((g, s, t, v) => { auN(g, s, 'lowpass', 500, 60, .7, t, 2.6, v, .35, .5, true); auN(g, s, 'bandpass', 1800, 600, 1.5, t, 1.2, v * .2, .1, .2);
+    for (let k = 0; k < 4; k++) auT(g, s, 'sine', 64 - k * 6, 30, t + k * k * .14, .5, v * .6 / (1 + k * .4), .005); }, .15, 90, 3, 1),
+  debris: auRec((g, s, t, v) => { for (let k = 0; k < 4; k++) { const f = 900 + Math.random() * 2600; auN(g, s, 'bandpass', f, f * .8, 5, t + k * .05 + Math.random() * .03, .06, v * 1.6 / (1 + k * .3), .002); } }, .05, 22, 1, .6),
+  count: auRec((g, s, t, v) => { auT(g, s, 'sine', 660, 660, t, .13, v * .36, .004, .05); }, .25, 0, 4, 1),
+  go: auRec((g, s, t, v) => { auT(g, s, 'sine', 1320, 1320, t, .5, v * .24, .005, .3); auT(g, s, 'square', 1320, 1320, t, .5, v * .07, .005, .3); auN(g, s, 'bandpass', 900, 4000, 1, t, .5, v * .2, .02, .1); }, .25, 0, 4, 1),
+  lap: auRec((g, s, t, v) => { auT(g, s, 'triangle', 880, 880, t, .22, v * .3, .005, .1); auT(g, s, 'sine', 1760, 1760, t, .22, v * .1, .005, .1); }, .25, 0, 4, 1),
+  finish: auRec((g, s, t, v) => { auT(g, s, 'sawtooth', 220, 220, t, .95, v * .11, .04, .6); auT(g, s, 'sawtooth', 223.5, 223.5, t, .95, v * .11, .04, .6); auT(g, s, 'square', 110, 110, t, .95, v * .09, .04, .6);
+    auN(g, s, 'bandpass', 600, 2400, 1, t, .9, v * .2, .3, .3); }, .25, 0, 4, 1),
+  blip: auRec((g, s, t, v) => { auT(g, s, 'sine', 500, 500, t, .06, v * .08, .004, .02); }, .05, 25, 0, .6),
+};
+const auOwn = Object.prototype.hasOwnProperty;
+function auShot(g, s, rec, v, pan, wet, t) {
+  const sh = { sg: auGn(g.x, 1, s.out), n: 0, end: t }; s.pan.pan.setValueAtTime(pan, t); s.wet.gain.setValueAtTime(wet * .6, t); s.dry.gain.setValueAtTime(1 - wet * .3, t);
+  rec.f(g, sh, t, v * AU_FX); s.sh = sh; s.until = sh.end; s.pr = rec.pr;
+}
+const auWet = c => { const A = track && c ? track.A[c.i] : 0; return A > 0 ? auSm((A - 2.5) / .55) : 0; }; // 0 open channel .. 1 closed pipe
+let auErr = 0;
+function auSfx(name, gain, pos) {
+  const g = auG; if (!g || !soundOn || ac.state !== 'running' || SD.state === 'paused' || document.hidden) return;
+  const rec = auOwn.call(auFx, name) ? auFx[name] : auFx.blip, t = ac.currentTime + .005;
+  if (t - rec.last < rec.gap) return; // the same sound again too soon: a pile-up collapses into one hit
+  let v = clamp(typeof gain === 'number' && isFinite(gain) ? gain : rec.def, 0, 1.5), pan = 0, wet = g.wetAvg;
+  if (pos && rec.ref && isFinite(pos.x + pos.y + pos.z)) { // attenuate by distance to the nearest human car (the camera car on the title screen)
+    let best = 1e12, lc = null, li = 0; const cs = SD.cars;
+    for (let k = 0; k < cs.length && k < 4; k++) { const c = cs[k]; if (!c.human) continue; const dx = pos.x - c.pos.x, dy = pos.y - c.pos.y, dz = pos.z - c.pos.z, d2 = dx * dx + dy * dy + dz * dz; if (d2 < best) { best = d2; lc = c; li = k; } }
+    if (!lc) { lc = SD.views[0] && SD.views[0].car; if (!lc) return; const dx = pos.x - lc.pos.x, dy = pos.y - lc.pos.y, dz = pos.z - lc.pos.z; best = dx * dx + dy * dy + dz * dz; }
+    const d = Math.sqrt(best); v /= 1 + best / (rec.ref * rec.ref); wet = auWet(lc);
+    pan = clamp(auLp[li] + ((pos.x - lc.pos.x) * lc.lat.x + (pos.y - lc.pos.y) * lc.lat.y + (pos.z - lc.pos.z) * lc.lat.z) / (d + 8) * .8, -1, 1); // that player's side of the split screen, then left or right of their car
+  }
+  g.load *= Math.exp((g.loadT - t) * 5); g.loadT = t; if (rec.pr < 4) { v /= 1 + g.load; g.load += v; } // many sounds at once each get quieter
+  if (v < .004) return;
+  const lo = rec.pr > 3 ? 8 : 0, hi = rec.pr > 3 ? 10 : 8; let s = null, steal = null, t0 = t;
+  for (let k = lo; k < hi; k++) { const q = g.slot[k]; if (q.until <= t) { s = q; break; } if (q.pr <= rec.pr && (!steal || q.until < steal.until)) steal = q; }
+  if (!s) { if (!steal) return; s = steal; s.sh.sg.gain.setTargetAtTime(0, t, .006); t0 = t + .03; } // all strips busy: fade out the one closest to done
+  rec.last = t; auShot(g, s, rec, v, pan, rec.pr > 3 ? .12 : wet, t0);
+}
+SD.sfx = (name, gain, pos) => { try { auSfx(name, gain, pos); } catch (e) { auErr++; } }; // contract: named one-shot, gain 0..1.5, optional world position. Never throws
+
+/* ---- lifecycle ---- */
+const auNo = () => {};
+const auQuiet = p => { if (p && p.catch) p.catch(auNo); };
+function initAudio() { // call from a user gesture. Idempotent
+  if (ac || !soundOn || auDead) return; const AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+  try { ac = new AC(); auG = auBuild(ac); } catch (e) { auDead = true; auG = null; if (ac && ac.close) auQuiet(ac.close()); ac = null; }
+}
+function setSound(on) {
+  soundOn = !!on; const b = $('#b-sound'); if (b) { b.textContent = soundOn ? 'Sound on' : 'Sound off'; b.setAttribute('aria-pressed', soundOn); }
+  if (soundOn && SD.state !== 'title') initAudio(); // turned on mid-race: this click or key press is the gesture. On the title screen the Race button creates it
+  if (!soundOn && auG) { auG.mW.v = 0; auG.master.gain.setTargetAtTime(0, ac.currentTime, .02); }
+}
+document.addEventListener('visibilitychange', () => { // hidden tab: fade, then stop the audio clock. updateAudio wakes it when frames resume
+  if (!document.hidden || !auG) return; auG.mW.v = 0; auG.master.gain.setTargetAtTime(0, ac.currentTime, .02);
+  setTimeout(() => { if (document.hidden && ac && ac.state === 'running') auQuiet(ac.suspend()); }, 150);
+});
+
+/* ---- per-frame update: no allocation in here ---- */
+const auLc = [null, null, null, null], auLp = new Float32Array(4), auD = new Float32Array(8), auLn = new Int8Array(8), auScr = new Float32Array(4);
+let auLast = 0, auIdle = 0, auWake = 0, auFl = 0, auCnt = 9;
+function auFlash() { try { return typeof flash === 'number' ? flash : 0; } catch (e) { return 0; } } // lightning level from the frame loop, if it exists yet
+function updateAudio(live) {
+  const g = auG; if (!g) return;
+  const now = performance.now(), dt = Math.min(.1, Math.max(0, (now - auLast) / 1000)), t = ac.currentTime; auLast = now;
+  if (!soundOn || SD.state === 'paused' || document.hidden) { // silent states: fade the master, then suspend the context
+    auTo(g.mW, 0, t, .03); if ((auIdle += dt) > .3 && ac.state === 'running') auQuiet(ac.suspend()); return;
+  }
+  auIdle = 0; if (ac.state !== 'running') { if (now > auWake) { auWake = now + 500; auQuiet(ac.resume()); } return; }
+  const views = SD.views, cs = SD.cars, nC = Math.min(cs.length, 8); let nL = 0, nP = 0, wetSum = 0, spMax = 0;
+  for (let k = 0; k < views.length && nL < 4; k++) { const vw = views[k]; if (vw.spectate || !vw.car) continue; if (vw.car.human) nP++;
+    auLc[nL] = vw.car; auLp[nL] = (vw.x + vw.w / 2 - .5) * 1.4 + (vw.y + vw.h / 2 - .5) * (vw.w > .99 ? .9 : .25); wetSum += auWet(vw.car); nL++; }
+  if (!nL) return;
+  const wetAvg = g.wetAvg = wetSum / nL, pLvl = 1 / Math.sqrt(Math.max(1, nP));
+  auTo(g.mW, SD.state === 'drive' ? AU_LIVE : SD.state === 'results' ? AU_LIVE * .6 : AU_TITLE, t, .12);
+
+  // player engines: voice k belongs to view k
+  for (let k = 0; k < 4; k++) {
+    const v = g.pl[k], c = k < nL ? auLc[k] : null;
+    if (live && c && c.human) {
+      const sp = c.vel.length(), A = track.A[c.i], lip = c.on && A < PI - .02 && Math.abs(c.th) > A - .03;
+      const scr = Math.max(clamp(auScr[k] * .08, 0, 1), lip ? .22 * Math.min(1, sp / 40) : 0); auScr[k] *= Math.exp(-dt * 7); if (sp > spMax) spMax = sp;
+      auPlug(g, v, true); v.off = t + .5;
+      auDrive(v, sp, c.input.gas, c.boosting || c.surge > 0, c.on, c.on ? auSm((-c.n.y - .2) / .6) : 0, scr, auWet(c), auLp[k], pLvl, t, dt);
+    } else if (v.plug) { auTo(v.P.lvl, 0, t, .06); if (t > v.off) auPlug(g, v, false); }
+  }
+
+  // rival engines: the 3 nearest cars that have no voice of their own, measured from whichever listener is closest
+  for (let a = 0; a < nC; a++) {
+    const c = cs[a]; let best = 1e12, bl = 0;
+    if (!(live && c.human)) for (let l = 0; l < nL; l++) { const lc = auLc[l], dx = c.pos.x - lc.pos.x, dy = c.pos.y - lc.pos.y, dz = c.pos.z - lc.pos.z, d2 = dx * dx + dy * dy + dz * dz; if (d2 < best) { best = d2; bl = l; } }
+    auD[a] = best; auLn[a] = bl;
+  }
+  for (let j = 0; j < 3; j++) { // release voices whose car dropped out of the nearest three
+    const v = g.rv[j]; if (!v.car) { if (v.plug && t > v.off) auPlug(g, v, false); continue; }
+    let a = -1; for (let k = 0; k < nC; k++) if (cs[k] === v.car) a = k;
+    let rank = 0; if (a >= 0) for (let b = 0; b < nC; b++) if (auD[b] < auD[a] || (auD[b] === auD[a] && b < a)) rank++;
+    if (a < 0 || rank > 2 || auD[a] > 32000) { v.car = null; v.freeAt = t + .2; v.off = t + .5; auTo(v.P.lvl, 0, t, .05); }
+  }
+  for (let a = 0; a < nC; a++) { // hand free voices to newcomers
+    if (auD[a] > 26000) continue; let rank = 0, owned = false, free = null; for (let b = 0; b < nC; b++) if (auD[b] < auD[a] || (auD[b] === auD[a] && b < a)) rank++;
+    if (rank > 2) continue;
+    for (let j = 0; j < 3; j++) { const v = g.rv[j]; if (v.car === cs[a]) owned = true; else if (!v.car && t >= v.freeAt) free = v; }
+    if (!owned && free) { free.car = cs[a]; free.fresh = true; auPlug(g, free, true); }
+  }
+  for (let j = 0; j < 3; j++) {
+    const v = g.rv[j], c = v.car; if (!c) continue;
+    let a = 0; for (let k = 0; k < nC; k++) if (cs[k] === c) a = k;
+    const lc = auLc[auLn[a]], dx = c.pos.x - lc.pos.x, dy = c.pos.y - lc.pos.y, dz = c.pos.z - lc.pos.z, d = Math.sqrt(auD[a]);
+    const rad = d > 1 ? ((c.vel.x - lc.vel.x) * dx + (c.vel.y - lc.vel.y) * dy + (c.vel.z - lc.vel.z) * dz) / d : 0; // positive: pulling away
+    const pan = clamp(auLp[auLn[a]] + (dx * lc.lat.x + dy * lc.lat.y + dz * lc.lat.z) / (d + 8) * .8, -1, 1);
+    auRivalDrive(v, clamp(.1 + c.vel.length() * .0075 + c.gas * .15, 0, 1.2), Math.sqrt(auD[a] + 64), 340 / (340 + clamp(rad * 1.5, -150, 150)), pan, auWet(lc), 1, t, v.fresh ? .005 : .06);
+    v.fresh = false;
+  }
+
+  // ambience: rain in the open, drone in the pipes, thunder a moment after each lightning flash
+  if (!live) for (let l = 0; l < nL; l++) spMax = Math.max(spMax, auLc[l].vel.length());
+  auTo(g.amb.rain, (1 - wetAvg) * (.09 + .05 * Math.min(1, spMax / 100)), t, .35); auTo(g.amb.drone, wetAvg * .35, t, .5);
+  const fl = auFlash(); if (fl > auFl + .2 && t > g.thEnd) auThunder(g, t + .25 + Math.random() * .9, 1 - .65 * wetAvg); auFl = fl;
+
+  // countdown ticks straight from the race clock
+  const R = SD.race;
+  if (live && R && R.phase === 'count') { const n = Math.ceil(R.t); if (n < auCnt && n >= 1 && n <= 3) SD.sfx('count'); auCnt = n; } else auCnt = 9;
+}
+
+/* ---- race cues and contact, from events ---- */
+SD.on('go', () => SD.sfx('go'));
+SD.on('lap', c => { const R = SD.race; if (c.human && R && !R.demo && c.lap > 1 && c.lap <= R.laps) SD.sfx('lap'); });
+SD.on('finish', c => { if (c.human) SD.sfx('finish'); });
+SD.on('bump', (a, b, sp) => SD.sfx('bump', clamp(sp * .05, .1, 1.2), a.pos));
+SD.on('step', () => { // lip hits are zeroed by the frame loop before updateAudio runs, so catch them here
+  if (!auG) return; const cs = SD.cars;
+  for (let k = 0; k < cs.length && k < 4; k++) { const c = cs[k]; if (c.human && c.on && c.scrape > auScr[k] && track.A[c.i] < PI - .02 && Math.abs(c.th) > track.A[c.i] - .03) auScr[k] = c.scrape; }
+});
+SD.on('raceSetup', () => { auCnt = 9; auScr.fill(0); if (auG) for (let j = 0; j < 3; j++) { const v = auG.rv[j]; v.car = null; auTo(v.P.lvl, 0, ac.currentTime, .03); v.freeAt = ac.currentTime + .15; v.off = ac.currentTime + .4; } });
+
+// test hook: build the same graph on any context, drive a voice, fire a recipe at a set time
+SD.au = { get g() { return auG; }, build: auBuild, plug: auPlug, drive: auDrive, rival: auRivalDrive, thunder: auThunder, names: Object.keys(auFx), level: AU_LIVE,
+  fire(g, name, v, t, pan, wet) { auShot(g, g.slot[g.fi++ % 8], auOwn.call(auFx, name) ? auFx[name] : auFx.blip, v, pan || 0, wet || 0, t); },
+  stats: () => ({ errs: auErr, state: ac ? ac.state : 'none', master: auG ? auG.mW.v : -1, busy: auG ? auG.slot.filter(s => s.until > ac.currentTime).length : 0, players: auG ? auG.pl.filter(v => v.plug).length : 0, rivals: auG ? auG.rv.filter(v => v.plug).length : 0 }) };
 /* ================= post: bloom, speed blur, tone map, grain ================= */
 const hdr = renderer.capabilities.isWebGL2 && (renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float'));
 const rtOpt = { minFilter: T3.LinearFilter, magFilter: T3.LinearFilter, format: T3.RGBAFormat, type: hdr ? T3.HalfFloatType : T3.UnsignedByteType };
@@ -1581,7 +2887,7 @@ function updateCam(v, dt) { // chase camera: up follows the surface under the ca
 function renderView(v, dt) { // scene to HDR target, bright pass, two blur rounds, composite into this view's screen rect
   const c = v.car, sp01 = updateCam(v, dt), open = track.A[c.i] < 2.6 ? 1 : 0;
   if (SD.state !== 'paused') placeRain(v, open, dt);
-  const fl = flash * open * SD.env.flash; hemi.intensity = SD.env.hemiI + fl * 3.2; scene.background.copy(FOG).lerp(FLASH, fl * .6); scene.fog.color.copy(scene.background);
+  const fl = flash * open * SD.env.storm; hemi.intensity = SD.env.hemiI + fl * 3.2; scene.background.copy(FOG).lerp(FLASH, fl * .6); scene.fog.color.copy(scene.background);
   SD.emit('view', v, dt);
   renderer.setRenderTarget(rtScene); renderer.render(scene, v.cam);
   mBright.uniforms.t.value = rtScene.texture; pass(mBright, rtA);
@@ -1606,7 +2912,7 @@ function frame(now) {
     flash *= Math.exp(-(flash > .5 ? 22 : 5) * dt);
     for (const c of SD.cars) {
       const hit = Math.max(c.impact * .03, c.scrape * .01);
-      if (hit > 0) { burst(c, c.impact > 0 ? 28 : 12, c.impact > 0 ? 10 : 8, 3, 1.4, .3); for (const v of SD.views) if (v.car === c && !v.spectate) { v.shake = Math.min(1.2, v.shake + hit); if (live) SD.sfx('thump', hit * 1.6); } c.impact = c.scrape = 0; }
+      if (hit > 0) { burst(c, c.impact > 0 ? 28 : 12, c.impact > 0 ? 10 : 8, 3, 1.4, .3); for (const v of SD.views) if (v.car === c && !v.spectate) { v.shake = Math.min(1.2, v.shake + hit); if (live) SD.sfx('thump', hit * 1.6, c.pos); } c.impact = c.scrape = 0; }
       animCar(c, dt);
     }
     updateParticles(dt); SD.emit('frame', dt);
