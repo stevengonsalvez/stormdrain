@@ -74,6 +74,18 @@ body { background: var(--ink); color: var(--mist); overflow: hidden; font-family
 .h-chip svg { display: block; width: 1.35em; height: 1.35em; flex: none; }
 .h-chip .g { display: block; }
 .h-chip.item { color: var(--ic, var(--sodium)); } .h-chip.shield { color: var(--cyan); }
+.h-chip.item { font-size: 1.3em; } .h-chip .nm { display: flex; flex-direction: column; gap: .3em; } .h-chip small { font: 400 .58em/1 var(--f-mono); letter-spacing: .06em; color: var(--mist); } .h-chip small:empty { display: none; }
+.h-chip.slowc { color: #8f9bff; } .h-chip.slowc kbd { border: 0; padding: 0; margin-left: 0; color: inherit; font-size: 1em; min-width: 3ch; }
+/* seeker lock: reticle on the car a held seeker would chase */
+.h-lock { position: absolute; display: none; width: 4.6em; height: 4.6em; margin: -2.3em 0 0 -2.3em; border: 2px solid #ff4d3d; border-radius: 50%; box-shadow: 0 0 .5em rgba(255, 77, 61, .6), inset 0 0 .5em rgba(255, 77, 61, .35); pointer-events: none;
+  background: linear-gradient(#ff4d3d, #ff4d3d) 50% 0 / 2px .7em no-repeat, linear-gradient(#ff4d3d, #ff4d3d) 50% 100% / 2px .7em no-repeat, linear-gradient(#ff4d3d, #ff4d3d) 0 50% / .7em 2px no-repeat, linear-gradient(#ff4d3d, #ff4d3d) 100% 50% / .7em 2px no-repeat; }
+.h-lock.on { display: block; animation: ui-lock .25s ease-out; }
+.h-lock b { position: absolute; left: 50%; top: 100%; transform: translateX(-50%); margin-top: .4em; white-space: nowrap; padding: .2em .45em .12em; font: 700 .8em/1 var(--f-label); letter-spacing: .16em; text-transform: uppercase; color: var(--ink); background: #ff4d3d; text-shadow: none; }
+@keyframes ui-lock { from { transform: scale(2.2); opacity: 0; } }
+/* slow-mo: a cold wash over the view of whoever fired it, a heavier one over anyone caught in it */
+.hud.slowmo::after, .hud.slowed::after { opacity: 1; pointer-events: none; background: radial-gradient(ellipse at center, transparent 45%, rgba(100, 120, 255, .28)); }
+.hud.slowed::after { background: radial-gradient(ellipse at center, rgba(70, 80, 200, .16) 20%, rgba(70, 80, 200, .5)); }
+@media (prefers-reduced-motion: reduce) { .h-lock.on { animation: none; } }
 .h-chip kbd { font: 400 .86em/1 var(--f-mono); letter-spacing: 0; color: var(--mist); border: 1px solid var(--mist-dim); padding: .22em .42em .14em; margin-left: .2em; }
 .h-chip kbd[hidden], .h-chip kbd:empty { display: none; }
 .h-chip.shield kbd { border: 0; padding: 0; margin-left: 0; color: inherit; font-size: 1em; min-width: 1ch; }

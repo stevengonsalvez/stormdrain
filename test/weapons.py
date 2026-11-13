@@ -68,7 +68,7 @@ with sync_playwright() as p:
       return { len, n: P.length, rows: rows.map(r => Math.round(r.s) + ' A' + r.A + ' [' + r.th + ']'), gaps: gaps.map(Math.round), sizes: rows.map(r => r.th.length), wall: P.filter(p => Math.abs(p.th) > 1.4).length, shape: Object.keys(P[0]).join(','), items: Object.entries(SD.items).map(e => e[0] + '=' + e[1].name) }; }''')
     print(json.dumps(r, indent=1))
     check(all(300 <= g <= 500 for g in r['gaps']), 'rows every 300 to 500 m', r['gaps']); check(all(3 <= s <= 4 for s in r['sizes']), 'rows of 3 or 4', r['sizes'])
-    check(r['wall'] >= 4, 'pickups on walls and ceilings', r['wall']); check(len(r['items']) == 5, 'five items registered', r['items'])
+    check(r['wall'] >= 4, 'pickups on walls and ceilings', r['wall']); check(len(r['items']) == 6, 'six items registered', r['items'])
     r = pg.evaluate('''() => { const SD = window.__sd, c = T.race(), P = SD.pickups[0], keep = [P.s, P.pos.clone()], ids = SD.wp.ids, o = {};
       P.s = c.s; P.pos.copy(c.pos); SD.simulate(1 / 120); o.item = c.item; o.off = !P.on; o.ev = T.ev.pickup.length; P.s = keep[0]; P.pos.copy(keep[1]);
       SD.simulate(5.8); o.stillOff = !P.on; SD.simulate(.4); o.backOn = P.on; o.known = ids.includes(o.item); o.hud = SD.items[o.item].name;
@@ -156,7 +156,7 @@ with sync_playwright() as p:
           const n0 = SD.pickups.length; for (let k = 0; k < 4; k++) { T.race(); SD.simulate(2); for (const x of SD.cars) { SD.items.fatberg.use(x); SD.items.eel.use(x); SD.items.valve.use(x); } SD.simulate(.3); if (k === 2) SD.loadTrack(SD.cfg.track); }
           o.inFlight = SD.wp.stats(); T.race(); o.reset = SD.wp.stats(); o.shields = SD.pool.filter(x => x.shield > 0 || x.item).length; o.pickupsSame = SD.pickups.length === n0; SD.simulate(8); if (T.bad()) o.nan = true; return o; }''')
         print(json.dumps(r, indent=1))
-        check(not r['nan'], 'no NaN'); check(r['done'], 'race finishes', r['raceTime']); check(len(r['fired']) == 5, 'all five items were used', r['fired'])
+        check(not r['nan'], 'no NaN'); check(r['done'], 'race finishes', r['raceTime']); check(len(r['fired']) == 6, 'all six items were used', r['fired'])
         check(r['max']['eels'] <= 10 and r['max']['mines'] <= 24 and r['max']['hazards'] <= 24, 'pools stay inside their bounds', r['max'])
         a = r['after']; check(a['eels'] == 0 and a['mines'] == 0 and a['fx'] == 0 and a['hazards'] == 0, 'pools drain to zero when the firing stops', a)
         z = r['reset']; check(z['eels'] == 0 and z['mines'] == 0 and z['fx'] == 0 and z['hazards'] == 0 and z['pickupsOn'] == z['pickups'] and r['shields'] == 0 and r['pickupsSame'], 'raceSetup and track reload reset everything', z)
