@@ -7,6 +7,7 @@ so top-level names are shared between files. three.js r128 is the global `THREE`
 Test: `./build.sh && python3 test/smoke.py 2 <outdir>` (headless Chrome, prints race result JSON, writes
 `title.png` and `race.png` to outdir, exits 1 on page error or NaN). `window.__sd` is `SD` for console poking.
 `SD.simulate(seconds)` runs the fixed-step sim without rendering.
+`python3 test/routes.py <outdir>` times every alternate route against the main track (good run, clipped mouth, baffle, too slow for a gap), checks laps and places across forks and merges, and counts how the AI uses the routes at each difficulty.
 Between rendered frames `car.pos` and `car.q` hold a blend of the last two fixed steps (`SD.blend(a)`, called by the frame loop); `SD.stepAll` puts the true pose back first, so step handlers never see the blend.
 
 ## Files and owners
@@ -14,7 +15,7 @@ Between rendered frames `car.pos` and `car.q` hold a blend of the last two fixed
 | file | owns |
 |---|---|
 | 00-core.js | utils, `SD`, renderer, scene, lights, `canvasTex`, shared textures |
-| 10-track.js | `buildTrack(def)`, `buildWorld(track)`, `SD.trackDefs`, `SD.loadTrack(i)` |
+| 10-track.js | `buildTrack(def)`, `tkSpur` (alternate routes, `track.spurs`), `SD.trackDefs`, `SD.loadTrack(i)` |
 | 11-world.js | `buildWorld(track)`, signage, landmarks, speed pads (prefix `tk`) |
 | 20-car.js | `buildCar(scheme)`, trails, particle pool (`emit`, `burst`, `rv`), `animCar` |
 | 30-physics.js | `newCar`, `pose`, `place`, `stepCar`, `SD.blast`, `SD.respawn`, car contact, `SD.stepAll` |
@@ -39,6 +40,20 @@ of radius `R` covering `-A..A`; `A >= PI - .02` means closed pipe. World is Y up
 `locate(pos, hintI, o)` (world to track: fills `o.s, o.th, o.r, o.i`), `group` (the T3.Group holding the world mesh).
 Signed gap along the track from a to b: `mod(b - a + track.len / 2, track.len) - track.len / 2`.
 
+## Alternate routes (spurs)
+
+`track.spurs[]` (empty when a def has no `routes`): each is a short track of its own that leaves the main surface at a fork and rejoins it at a merge.
+A spur has the same shape and API as `track` (`L` (length), `n, ds, P[], T[], N[], K[], R[], A[], kinds[]`, `at(u, frame)`, `surf(i, th, h, out)`, `toWorld(u, th, h, out)`, `locate(pos, hintI, o)`),
+with `u` metres along the spur (0..L, no wrap) in place of `s`, plus `k` (index), `name`, `kind` (`'pipe' | 'slot' | 'jump'`), `a, b` (main `s` of the fork and the merge), `tha, ma` (centre and half-width of the mouth, as main `th`), `thb`,
+`span` (main metres bypassed), `rate` (main metres per spur metre), `sOf(u)` (the main `s` a point of the spur counts as), `blocks [{u, th, w}]` (baffles), `pads [{u, th, r, len}]`, `def` (the route spec: see the comment above `tkSpur` in 10-track.js).
+A sheet whose `A` is under .01 is a gap: nothing to drive or land on.
+
+A car on spur k has `car.br = k + 1` and `car.bu` metres along it. Its `s`, `total`, `lap` and `i` go on counting in main-track terms (faster than it covers ground when the spur is the shorter way),
+so order, gaps, lap counting and anything that compares cars by `s` keep working. Its `th` is the angle on the spur's own cross-section, so anything that turns `(s, th)` into a place must use `car.pos`,
+or `car.br ? track.spurs[car.br - 1].toWorld(car.bu, car.th, h, out) : track.toWorld(car.s, car.th, h, out)`. `car.rk` is the route in progress (still set while the car flies a gap):
+a car lost with `rk` set is put back 20 m before the fork with the `total` it had there, so a failed shortcut never gains ground.
+Known limit: a seeker, rocket or mine let go inside a route appears on the main track at the matching `s`, and a seeker cannot follow a car into a route.
+
 ## SD
 
 - `SD.state`: `'title' | 'drive' | 'paused' | 'results'`. `SD.time` seconds. `SD.cfg {players, ai, laps, track}`.
@@ -48,7 +63,7 @@ Signed gap along the track from a to b: `mod(b - a + track.len / 2, track.len) -
 - `SD.locked`: true during the countdown (cars cannot accelerate).
 - `SD.env`: the current track's `def.theme` merged over defaults, refreshed on every `track` event. Colour fields (`fog, flash, sky, ground, moon, moonI, moonDir, density`) are applied by `tkTheme`; the main loop reads `hemiI` (hemisphere intensity), `rain` (0..1), `storm` (lightning strength 0..1), `exposure`, `bloom`. Track looks differ (night neon tunnels, sunlit desert): visuals must read in all of them.
 - `SD.hazards`: `[{s, th, r, kind, pos}]` things on the track to avoid (debris, mines). Owners push and remove their own. Cleared on track load. Debris entries carry `big` (true launches a car, false is drag only).
-- `SD.pickups`: `[{s, th, on}]` weapon pickups (weapons module publishes; others must tolerate it being undefined).
+- `SD.pickups`: `[{s, th, on, br}]` weapon pickups (weapons module publishes; others must tolerate it being undefined). `br` is set (spur index + 1) on a pickup placed inside an alternate route (`route.bait`): it is not on the main surface at `(s, th)`.
 - Daylight tracks (optional `trackDef` fields, see the comment above the defs in 10-track.js): `world: 'desert'` picks the desert builder in 11-world.js, `upright` with `free` control point ranges, `ground` (floor height, also `track.water`), `kinds` (surface names, read back per sample as `track.kind[i]`, an index into `def.kinds`). The built track adds `shade[i]` (0 to 1, how covered the sample is), `clear [[s0, s1]]` (stretches with empty margins, the only places the destruct module adds its own structures), `sky`, and `landmarks`: the world builder draws none of the listed ones, only their ground shadow, which each entry's `hide()` / `show()` lifts and restores as its destruct target falls and resets. `SD.targets` lists landmark structures first, in landmark order. A landmark entry with `ghost: true` (or `def.dsGhost = true`) tells the destruct module a static mesh already stands there, so it shows its own pieces only once the structure falls.
 - `trackDef.landmarks [{kind, pos, s?, h?}]` (optional): tall scenery near the track, `pos` is the base at ground level. The destruct module rebuilds each as a collapsible structure (`tower`, `tailfin`, `hangar`, anything else is a plain tower). `def.dsProcedural = false` stops it adding its own.
 - `SD.targets`: `[{pos, alive, r, kind}]` destructible scenery, replaced on every `track`. An `explosion` within radius + 10 m of `pos` collapses it, or call `SD.dsCollapse(target)`. Optional for other modules.
@@ -66,6 +81,7 @@ World state (read): `pos, vel, n (surface normal / up), t (track forward), lat (
 Driving: `input {steer -1..1, gas 0..1, brake 0..1, boost bool, fire bool}`, `boost` meter 0..1, `boosting`, `support` (below 0 the car falls off).
 Modifiers others may set: `power` (thrust multiplier, 1), `surge` (seconds of free extra thrust), `drag` (seconds of heavy drag), `lane` (AI home th), `item` (held weapon id or null).
 Race: `total` (metres since the start line, the source of truth for order), `lap, lapT, last, best, place, finished, finishT`.
+Routes: `br` (spur the car is on + 1, 0 = main track), `bu` (metres along it), `bi` (spur sample), `rk` (route in progress + 1), `rkT` (`total` at its fork), `noFork` (true keeps a car out of every route).
 Add your own fields freely, prefixed if generic (weapons own `shield`).
 
 ## Events (`SD.on(name, fn)`, `SD.emit(name, a, b, c)`)
@@ -85,7 +101,10 @@ Add your own fields freely, prefixed if generic (weapons own `shield`).
 | `bump` | carA, carB, speed | cars hit each other |
 | `explosion` | pos, radius, ownerCar | weapons emit; destructibles react |
 | `state` | state | game state changed |
-| `pad` | car, pad | car drove over a speed pad (`track.pads [{s, th, r, len, i}]`) |
+| `pad` | car, pad | car drove over a speed pad (`track.pads [{s, th, r, len, i}]`, or `{u, th, r, len}` from `spur.pads` inside a route) |
+| `route` | car, spur | car entered an alternate route through its mouth |
+| `routeHit` | car, spur | car clipped the rim of a mouth, or drove into a baffle inside a route |
+| `routeFail` | car, spur | car was lost on a route and put back before its fork |
 | `pickup` | car, id | car collected a weapon |
 | `fire` | car, id | car used its item |
 | `hit` | victim, owner, kind | a weapon hit a car |
