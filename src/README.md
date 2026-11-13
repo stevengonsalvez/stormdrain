@@ -14,6 +14,7 @@ Test: `./build.sh && python3 test/smoke.py 2 <outdir>` (headless Chrome, prints 
 |---|---|
 | 00-core.js | utils, `SD`, renderer, scene, lights, `canvasTex`, shared textures |
 | 10-track.js | `buildTrack(def)`, `buildWorld(track)`, `SD.trackDefs`, `SD.loadTrack(i)` |
+| 11-world.js | `buildWorld(track)`, signage, landmarks, speed pads (prefix `tk`) |
 | 20-car.js | `buildCar(scheme)`, trails, particle pool (`emit`, `burst`, `rv`), `animCar` |
 | 30-physics.js | `newCar`, `pose`, `place`, `stepCar`, `SD.blast`, `SD.respawn`, car contact, `SD.stepAll` |
 | 40-race.js | car pool, `SD.setupRace`, countdown, laps, places |
@@ -44,15 +45,15 @@ Signed gap along the track from a to b: `mod(b - a + track.len / 2, track.len) -
 - `SD.views`: split-screen views `{i, car, cam, x, y, w, h, hud, spectate, orbit, shake}`.
 - `SD.race`: `{phase: 'count'|'go'|'done', t (countdown), time, laps, order[] (cars sorted by place), demo, done}`.
 - `SD.locked`: true during the countdown (cars cannot accelerate).
-- `SD.env`: current track environment, from `trackDef.env` merged over night-storm defaults by `SD.applyEnv` on every `track` event: `{sky, fogD, hemiSky, hemiGround, hemiI, sunCol, sunI, sunDir [x,y,z], rain 0..1, flash 0..1, exposure, bloom}`. Colours are hex numbers. Track 1 is night neon, track 2 is desert daylight: visuals must read in both.
-- `SD.hazards`: `[{s, th, r, kind, pos}]` things on the track to avoid (debris, mines). Owners push and remove their own. Cleared on track load.
+- `SD.env`: the current track's `def.theme` merged over defaults, refreshed on every `track` event. Colour fields (`fog, flash, sky, ground, moon, moonI, moonDir, density`) are applied by `tkTheme`; the main loop reads `hemiI` (hemisphere intensity), `rain` (0..1), `storm` (lightning strength 0..1), `exposure`, `bloom`. Track looks differ (night neon tunnels, sunlit desert): visuals must read in all of them.
+- `SD.hazards`: `[{s, th, r, kind, pos}]` things on the track to avoid (debris, mines). Owners push and remove their own. Cleared on track load. Debris entries carry `big` (true launches a car, false is drag only).
 - `SD.pickups`: `[{s, th, on}]` weapon pickups (weapons module publishes; others must tolerate it being undefined).
-- `SD.targets`: `[{pos, alive}]` destructible scenery (destruct module publishes; optional for others).
+- `SD.targets`: `[{pos, alive, r, kind}]` destructible scenery, replaced on every `track`. An `explosion` within radius + 10 m of `pos` collapses it, or call `SD.dsCollapse(target)`. Optional for other modules.
 - `SD.wp`: weapons API `{K, ids, use(car), hit(car, power, owner, kind), give(car, id), stats()}`. Item ids: `eel` (homing), `sluice` (surge), `valve` (shield), `fatberg` (mine), `hammer` (shock). Cars carry `shield` and `warn` (seconds).
 - `SD.items`: registry `id -> {name}` for whatever `car.item` holds. The HUD shows `SD.items[car.item].name`.
 - `SD.blast(car, impulseVec3, spin)`: knock a car off the surface, tumbling. It lands on either side and keeps going.
 - `SD.respawn(car)`, `SD.setupRace(humans, ai, demo)`, `SD.loadTrack(i)`, `SD.layout(players, orbit)`.
-- `SD.sfx(name, gain, pos)`: one-shot sound. Agreed names: `thump pickup missile lock explosion shield shieldHit mine shock surge collapse debris count go lap finish`. Unknown names must not throw.
+- `SD.sfx(name, gain, pos)`: one-shot sound. Agreed names: `thump pickup missile lock explosion shield shieldHit mine shock surge collapse debris count go lap finish`. Unknown names must not throw. Also `bump`. `SD.au` is the audio test hook (`test/audio.py`).
 
 ## Car fields
 
@@ -81,6 +82,7 @@ Add your own fields freely, prefixed if generic (weapons own `shield`).
 | `bump` | carA, carB, speed | cars hit each other |
 | `explosion` | pos, radius, ownerCar | weapons emit; destructibles react |
 | `state` | state | game state changed |
+| `pad` | car, pad | car drove over a speed pad (`track.pads [{s, th, r, len, i}]`) |
 | `pickup` | car, id | car collected a weapon |
 | `fire` | car, id | car used its item |
 | `hit` | victim, owner, kind | a weapon hit a car |
