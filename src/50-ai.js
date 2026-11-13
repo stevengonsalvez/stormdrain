@@ -7,7 +7,7 @@
       and keeps the cheapest as an offset from the driver's own line. Also sets rubber-band power and decides when to fire.
    3. SD.aiDrive (120 Hz): pursuit steering toward the lane with feed-forward for track bend and gravity, lip guard, boost bursts,
       recovery, and roll control while airborne. No allocation in layers 2 and 3.
-   Per-car state lives in car.ai. Weapons: branches on SD.items[id].kind ('homing' | 'surge' | 'shield' | 'mine' | 'shock'), reads car.warn and
+   Per-car state lives in car.ai. Weapons: branches on SD.items[id].kind ('homing' | 'surge' | 'shield' | 'mine' | 'shock' | 'slow'), reads car.warn and
    car.shield, listens for 'hit'. Unknown kinds fall back to a guess from the name, then to a generic rule. */
 const AI_PLAN = 6, AI_LIP = 2.6, AI_BAND = 220, AI_SUP = 16;
 // Indexed by car id, so a name always has the same colours. With one human, ids 1..7 fill the grid front to back: the quick ones start mid-pack.
@@ -143,6 +143,7 @@ function aiKindOf(s) {
   if (/speed|surge|turbo|nitro|rush|jet/.test(s)) return 2;
   if (/defend|shield|armou?r|guard|ward|bubble|cloak/.test(s)) return 3;
   if (/behind|mine|trap|slick|oil|drop|spill|sludge|caltrop/.test(s)) return 4;
+  if (/slow|time|stasis|freeze/.test(s)) return 6;
   return 0;
 }
 // 1 homing shot at a car ahead, 2 speed, 3 shield, 4 drop behind, 5 area blast, 0 unknown. Runs once per pickup.
@@ -264,19 +265,20 @@ function aiPlan(c, a, i) {
     const dtp = AI_PLAN * STEP, kd = a.kind, warn = c.warn > 0, over = a.hold > p.hoard, A = a.cA, B = a.cB; a.hold += dtp;
     const gA = A && !A.finished ? a.gA : 1e9, gB = B && !B.finished ? -a.gB : 1e9, latB = B ? Math.abs(aiDel(B.th, th, free)) * R : 99;
     const spA = !!A && aiSpare(A, race.time, mercy), spB = !!B && aiSpare(B, race.time, mercy);
-    let go = false;
+    let go = false; const spH = kd === 6 && SD.cars.some(o => o.human && o !== c && aiSpare(o, race.time, mercy)); // slow-mo catches everyone: it waits while any human is being spared
     if (kd === 1) go = gA > 6 && gA < 300 && !spA && (gA < 120 || over || A.place <= 3);
     else if (kd === 2) go = c.vs < 70 || tk.calm[i] > 0 && !c.boosting && (c.boost < .5 || gA < 40 || over);
     else if (kd === 3) go = warn || over && (gB < 40 || gA < 40) || a.hold > p.hoard + 6;
     else if (kd === 4) go = !spB && (B && B.human ? mercy < 20 : a.gH > mercy * 10) && (gB > 5 && gB < 40 && latB < 6 || over && gB < 150); // easy: nobody mines a human. All levels: no mine left in a human's path meant for someone else
     else if (kd === 5) go = a.dN < 26 * 26 && a.dH > 34 * 34 || warn && c.warn < .35;
+    else if (kd === 6) go = !spH && c.place > 1 && (gA < 150 || over);
     else go = warn || gA < 90 || gB < 30 || a.hold > 5;
     if (kd === 5 && warn && c.warn < .35) a.wait = 0; // no time to dither
     // never sit on an item for ever (it blocks the next pickup), but do not dump it on someone who is being spared
-    if (!go && a.hold > p.hoard + (kd === 5 ? 25 : 12)) go = kd === 1 ? !spA || a.hold > 40 : kd === 4 ? !spB && a.gH > mercy * 10 || a.hold > 40 : kd === 5 ? a.dH > 34 * 34 : true;
+    if (!go && a.hold > p.hoard + (kd === 5 ? 25 : 12)) go = kd === 1 ? !spA || a.hold > 40 : kd === 4 ? !spB && a.gH > mercy * 10 || a.hold > 40 : kd === 5 ? a.dH > 34 * 34 : kd === 6 ? !spH || a.hold > 40 : true;
     if ((a.wait -= dtp) <= 0 && go) {
       a.fire = true; a.wait = .6;
-      if (kd === 1 && A && A.human && A.ai) A.ai.aimT = race.time; else if (kd === 4 && B && B.human && B.ai && gB < 60) B.ai.aimT = race.time;
+      if (kd === 1 && A && A.human && A.ai) A.ai.aimT = race.time; else if (kd === 4 && B && B.human && B.ai && gB < 60) B.ai.aimT = race.time; else if (kd === 6) for (const o of SD.cars) if (o.human && o.ai) o.ai.aimT = race.time;
     }
   }
 }
