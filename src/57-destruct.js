@@ -1,0 +1,460 @@
+/* ================= destructible scenery =================
+   Pump towers, vent stacks, overflow tanks, gantry cranes, pipe bridges and one leaning tower block stand in the flood
+   water beside and over the open channel. Each structure is a set of rigid bodies, each body a few instanced parts
+   (lit boxes, lit cylinders, glow boxes: three draw calls for everything, plus one for dust). Intact, the bodies sit
+   at rest. On collapse the structure hinges about a pivot, bodies tear off at staggered angles, fall with spin, and
+   on hitting the channel either survive (pipe and girder sections) or shatter into pooled rubble that bounces once
+   and settles. Settled debris is published in SD.hazards, slows or launches cars, and sinks after about 25 s.
+   Triggers: an 'explosion' event in reach, a fast car clipping the alarm-red brace at the channel lip, and the
+   showpiece coming down on the final lap as the leader approaches. Structure-local axes: X away from the channel
+   (X across it for spans), Y up, Z along the track. Local y = 0 is the channel lip. */
+const dsWATER = -70, dsGRAV = 30, dsNRUB = 150, dsNDUST = 260;
+const dsPAL = { conc: new T3.Color(2.0, 2.3, 2.4), pale: new T3.Color(2.7, 2.9, 2.95), dark: new T3.Color(.8, .95, 1.05), steel: new T3.Color(1.5, 1.8, 1.95), rust: new T3.Color(3.6, 1.5, .65), teal: new T3.Color(.6, 2.1, 2.2), haz: new T3.Color(4.2, 2.9, .5) };
+const dsHOT = { so: new T3.Color(3.2, 1.5, .3), cy: new T3.Color(.3, 2.6, 2.8), al: new T3.Color(3.6, .55, .35), wh: new T3.Color(2.1, 2.5, 2.6) };
+const dsQI = new T3.Quaternion(), dsQa = new T3.Quaternion(), dsMa = new T3.Matrix4(), dsMb = new T3.Matrix4(), dsNone = new T3.Matrix4().makeScale(0, 0, 0);
+const dsA = V(), dsB = V(), dsE = V(), dsF = V(), dsUnit = V(1, 1, 1), dsUp = V(0, 1, 0), dsLoc = {}, dsCol = new T3.Color(), dsIvL = new Float32Array(40), dsIvH = new Float32Array(40);
+const dsLit = new T3.MeshStandardMaterial({ map: concrete, roughness: .6, metalness: .25 }), dsGlowMat = new T3.MeshBasicMaterial();
+const dsBoxG = new T3.BoxGeometry(1, 1, 1), dsCylG = new T3.CylinderGeometry(1, 1, 1, 14);
+let dsCur = null, dsSeed = 1, dsSfxT = 0, dsT = 0;
+const dsRnd = () => (dsSeed = (dsSeed * 48271) % 2147483647) / 2147483647; // layout randomness, seeded per track so a track always builds the same
+
+// dust: one pool of big soft additive puffs (the shared spark pool is too fine to read at structure scale)
+const dsDP = new Float32Array(dsNDUST * 3), dsDC = new Float32Array(dsNDUST * 3), dsDV = new Float32Array(dsNDUST * 3), dsDB = new Float32Array(dsNDUST), dsDL = new Float32Array(dsNDUST), dsDM = new Float32Array(dsNDUST);
+let dsDn = 0;
+const dsDustGeo = new T3.BufferGeometry(); dsDustGeo.setAttribute('position', new T3.BufferAttribute(dsDP, 3)); dsDustGeo.setAttribute('color', new T3.BufferAttribute(dsDC, 3));
+const dsDust = new T3.Points(dsDustGeo, new T3.PointsMaterial({ size: 12, vertexColors: true, transparent: true, blending: T3.AdditiveBlending, depthWrite: false,
+  map: canvasTex(64, 64, c => { const gr = c.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, '#fff'); gr.addColorStop(.4, '#555'); gr.addColorStop(1, '#000'); c.fillStyle = gr; c.fillRect(0, 0, 64, 64); }) }));
+dsDust.frustumCulled = false; scene.add(dsDust);
+function dsPuff(p, spread, vy, bright, life) {
+  const i = dsDn, o = i * 3; dsDn = (dsDn + 1) % dsNDUST;
+  dsDP[o] = p.x + (Math.random() - .5) * spread; dsDP[o + 1] = p.y + (Math.random() - .5) * spread * .5; dsDP[o + 2] = p.z + (Math.random() - .5) * spread;
+  dsDV[o] = (Math.random() - .5) * 5; dsDV[o + 1] = vy * (.4 + Math.random()); dsDV[o + 2] = (Math.random() - .5) * 5; dsDB[i] = bright; dsDL[i] = dsDM[i] = life * (.7 + Math.random() * .6);
+}
+function dsSparks(p, count, spread, spd, lift, r, g, b) { for (let k = 0; k < count; k++) { rv(dsA, spread).add(p); rv(dsB, spd); dsB.y += lift; emit(dsA, dsB, r, g, b, .35 + Math.random() * .7); } }
+function dsShake(p, amt, range) { for (const v of SD.views) { const k = Math.min(1.2, amt) * clamp(1 - v.car.pos.distanceTo(p) / range, 0, 1); if (k > v.shake) v.shake = k; } }
+function dsSfx(name, gain, p) { if (name === 'debris') { if (dsSfxT > 0) return; dsSfxT = .09; } if (SD.sfx) SD.sfx(name, gain, p); }
+
+function dsMkBody(S, cx, cy, cz, hx, hy, hz) {
+  return { S, c: V(cx, cy, cz), h: V(hx, hy, hz), rad: Math.hypot(hx, hy, hz), ext: clamp(Math.min(hx, hy, hz), .6, 3), hr: Math.max(hx, hy, hz) * .9, parts: [], fixed: false, keep: false, leg: 0, brk: .2,
+    rest: V(), pos: V(), q: new T3.Quaternion(), vel: V(), w: V(), tp: V(), tq: new T3.Quaternion(), nrm: V(), st: 0, n: 0, t: 0, i: 0, s: 0, th: 0, hk: 1, life: 0, fl: 0, live: false, big: false, rub: false, hz: null };
+}
+
+/* ---------- placement: pick sites from the track data ---------- */
+function dsPlan(tr, water) {
+  const { n, P, T, N, R, A, K, ds } = tr, q = V(), c = V(), bx = V(), cand = [], picked = [];
+  const okAt = i => A[i] < 1.75 && N[i].y > .9 && Math.abs(T[i].y) < .28;
+  const gap = (a, b) => { const d = Math.abs(a - b); return Math.min(d, n - d); };
+  // true if point p stays m clear of every part of the track except the stretch it stands beside (loops, crossovers)
+  const far = (i, p, m) => { for (let j = 0; j < n; j += 2) { if (gap(i, j) <= 40) continue; c.copy(P[j]).addScaledVector(N[j], R[j]); const lim = R[j] + m; if (c.distanceToSquared(p) < lim * lim) return false; } return true; };
+  const sideClear = (i, sd) => {
+    bx.crossVectors(T[i], N[i]); bx.y = 0; bx.normalize(); tr.surf(i, sd * Math.min(A[i], PI / 2), 0, q).addScaledVector(bx, sd * 14); const y0 = q.y;
+    for (let dy = -60; dy <= 60; dy += 20) { q.y = Math.max(water, y0 + dy); if (!far(i, q, 42)) return false; } return true; // room for the structure and for its fall
+  };
+  for (let i = 0; i < n; i += 4) {
+    if (i % 16 === 8 || Math.min(i, n - i) * ds < 70) continue; // lamp posts stand at 8 mod 16, and the grid stays clear
+    let ok = true, km = 0, before = 0; for (let d = -8; d <= 8; d++) { const j = mod(i + d, n); if (!okAt(j)) ok = false; km = Math.max(km, K[j].length()); } if (!ok) continue;
+    const sides = [-1, 1].filter(sd => sideClear(i, sd)); if (!sides.length) continue;
+    for (let d = 1; d <= 130; d++) if (A[mod(i - d, n)] < 2.6) before++;
+    cand.push({ i, sides, before, A: A[i], type: null, portal: false, side: 0, span: A[i] < 1.4 && A[i] > .7 && N[i].y > .97 && Math.abs(T[i].y) < .12 && km < .006 && sides.length === 2 });
+  }
+  if (!cand.length) return picked;
+  // showpiece: the site with the longest open run-up, so it is seen from far off
+  let show = null, best = -1e9; for (const cd of cand) { const sc = cd.before - (cd.A > 1.45 ? 200 : 0) - (Math.min(cd.i, n - cd.i) * ds < 160 ? 80 : 0); if (sc > best) { best = sc; show = cd; } }
+  show.type = 'tower'; picked.push(show);
+  // a sentinel at every pipe mouth
+  for (let i = 0; i < n; i++) {
+    if ((A[i] < 2.6) === (A[(i + 1) % n] < 2.6)) continue; let bc = null, bd = 70;
+    for (const cd of cand) { const d = gap(cd.i, i); if (d < bd && !picked.some(p => gap(p.i, cd.i) < 24)) { bd = d; bc = cd; } }
+    if (bc) { bc.portal = true; picked.push(bc); }
+  }
+  // fill the rest of the lap, always taking the candidate farthest from everything already chosen
+  const want = clamp(picked.length + 6, 8, 12);
+  for (const minGap of [60, 36]) while (picked.length < (minGap > 40 ? want : 8)) { // spread out; pack tighter only if the track is short of open channel
+    let bc = null, bd = 0; for (const cd of cand) { if (picked.includes(cd)) continue; let d = 1e9; for (const p of picked) d = Math.min(d, gap(p.i, cd.i)); if (d > bd) { bd = d; bc = cd; } }
+    if (!bc || bd * ds < minGap) break; picked.push(bc);
+  }
+  picked.sort((a, b) => a.i - b.i);
+  // deal types from a balanced queue; spans only where the channel is level, straight and clear on both sides
+  const queue = ['gantry', 'pump', 'pipes', 'tank', 'stack', 'gantry', 'tank', 'pipes', 'pump', 'stack', 'gantry', 'pump', 'pipes', 'tank', 'stack'], isSpan = t => t === 'gantry' || t === 'pipes'; let sd = 1;
+  for (const p of picked) {
+    if (p.type === 'tower') { let turn = 0; bx.crossVectors(T[p.i], N[p.i]); for (let d = 0; d < 60; d++) turn += K[mod(p.i + d, n)].dot(bx); p.side = p.sides.length === 2 ? (turn > 0 ? -1 : 1) : p.sides[0]; continue; }
+    const k = queue.findIndex(t => p.span || !isSpan(t)); p.type = k < 0 ? 'pump' : queue.splice(k, 1)[0];
+    if (!isSpan(p.type)) { sd = -sd; p.side = p.sides.length === 2 ? sd : p.sides[0]; }
+  }
+  return picked;
+}
+
+/* ---------- construction ---------- */
+function dsBuild(tr) {
+  dsSeed = 1 + Math.round(tr.len * 13) % 90001;
+  const water = tr.water === undefined ? dsWATER : tr.water, P = dsPAL, H = dsHOT;
+  const D = { structs: [], bodies: [], rub: [], rubNext: 0, live: [], haz: [], cnt: [0, 0, 0], pulse: [], mesh: [], group: new T3.Group(), targets: [], water, show: null, scripted: false, dirty: false };
+  const QX = new T3.Quaternion().setFromAxisAngle(V(0, 0, 1), -PI / 2), QZ = new T3.Quaternion().setFromAxisAngle(V(1, 0, 0), PI / 2);
+  let S = null, cur = null;
+  const site = (cd, gapOut, lean) => { // structure frame at track sample i: beside the channel (side +-1) or centred over it (side 0)
+    const i = cd.i, side = cd.side, A = tr.A[i], Ae = Math.min(A, PI / 2), lipR = tr.surf(i, A, 0, V()), lipL = tr.surf(i, -A, 0, V()), wR = tr.surf(i, Ae, 0, V()), wL = tr.surf(i, -Ae, 0, V());
+    const bx = V().crossVectors(tr.T[i], tr.N[i]); bx.y = 0; bx.normalize();
+    const X = bx.clone().multiplyScalar(side < 0 ? -1 : 1), Z = V().crossVectors(X, dsUp), O = V();
+    if (side) { O.copy(side > 0 ? wR : wL).addScaledVector(X, gapOut); O.y = (side > 0 ? lipR : lipL).y; } else { O.copy(wR).add(wL).multiplyScalar(.5); O.y = Math.max(lipR.y, lipL.y); }
+    const M = new T3.Matrix4().makeBasis(X, dsUp, Z); if (lean) M.multiply(new T3.Matrix4().makeRotationZ(lean));
+    const q = new T3.Quaternion().setFromRotationMatrix(M); M.setPosition(O); const inv = M.clone().invert();
+    S = { type: cd.type, i, s: i * tr.ds, side, A, M, q, depth: (O.y - water + 2) / Math.cos(lean || 0) + (lean ? 3 : 0), half: Math.hypot(wR.x - wL.x, wR.z - wL.z) / 2, lips: { '1': lipR.clone().applyMatrix4(inv), '-1': lipL.clone().applyMatrix4(inv) },
+      bodies: [], st: 0, ang: 0, om: 0, k: 1, lean: .12 + (lean || 0), left: 0, kept: 0, bigs: 0, t: 0, rum: 0, arm: true, top: 40, cx: 0, legX: 0, legTop: 0, pivot: V(), axis: V(), zAxis: Z.clone(), weak: null, target: null, probes: [], show: false };
+    D.structs.push(S); return S;
+  };
+  const body = (cx, cy, cz, hx, hy, hz, flag) => { cur = dsMkBody(S, cx, cy, cz, hx, hy, hz); cur.fixed = flag === 1; cur.keep = flag === 2; cur.i = S.i; S.bodies.push(cur); D.bodies.push(cur); return cur; };
+  const part = (kind, x, y, z, sx, sy, sz, col, q, k) => { const p = { kind, idx: D.cnt[kind]++, col, k: k || 1, lm: new T3.Matrix4().compose(V(x - cur.c.x, y - cur.c.y, z - cur.c.z), q || dsQI, V(sx, sy, sz)) }; cur.parts.push(p); return p; };
+  const box = (x, y, z, sx, sy, sz, col) => part(0, x, y, z, sx, sy, sz, col);
+  const cyl = (x, y, z, r, len, ax, col) => part(1, x, y, z, r, len, r, col, ax === 0 ? QX : ax === 2 ? QZ : dsQI); // ax: 0 along X, 1 upright, 2 along Z
+  const glo = (x, y, z, sx, sy, sz, col, k) => part(2, x, y, z, sx, sy, sz, col, null, k);
+  const beam = (x1, y1, z1, x2, y2, z2, t, col, kind) => { const d = V(x2 - x1, y2 - y1, z2 - z1), l = d.length(); return part(kind || 0, (x1 + x2) / 2, (y1 + y2) / 2, (z1 + z2) / 2, t, l, t, col, new T3.Quaternion().setFromUnitVectors(dsUp, d.divideScalar(l))); };
+  const pulse = (p, mode, ph) => { D.pulse.push({ p, S, mode, ph: ph || dsRnd() * 6 }); return p; };
+  const brace = (x, y, z, sg) => { // the marked weak support: alarm-red strut from the structure down to the channel lip
+    const l = S.lips[sg], y2 = l.y + .5; body((x + l.x) / 2, (y + y2) / 2, (z + l.z) / 2, 1.2, Math.max(1.2, Math.abs(y - y2) / 2), 1.2); cur.brk = 0;
+    beam(x, y, z, l.x, y2, l.z, .8, P.dark);
+    for (const f of [.16, .42, .68]) pulse(beam(lerp(x, l.x, f), lerp(y, y2, f), lerp(z, l.z, f), lerp(x, l.x, f + .14), lerp(y, y2, f + .14), lerp(z, l.z, f + .14), 1.15, H.al, 2), 1, f * 5);
+    pulse(glo(l.x, l.y + 1.4, l.z, 1.7, .6, 1.7, H.al), 1, 0);
+    S.weak = { sg, pos: l.clone().applyMatrix4(S.M) };
+  };
+  const done = (top, tx, ty, tz) => {
+    const w = (x, y, z) => V(x, y, z).applyMatrix4(S.M); S.top = top; S.k = clamp(45 / top, .7, 1.5);
+    S.target = { pos: w(tx, ty, tz), alive: true, r: 12, kind: S.type, ds: S }; D.targets.push(S.target);
+    S.probes.push(S.target.pos, w(S.cx, top * .5, 0), w(S.cx, 3, 0)); if (S.weak) S.probes.push(S.weak.pos);
+    for (const b of S.bodies) { b.rest.copy(b.c).applyMatrix4(S.M); if (S.side && !b.fixed && b.brk) b.brk = clamp(lerp(.46, .12, b.c.y / top) + (dsRnd() - .5) * .16, .03, .55); }
+  };
+  const win = () => { const r = dsRnd(); return r < .68 ? H.so : r < .86 ? H.cy : H.wh; };
+
+  const types = {
+    pump(cd) { // pump tower: concrete shaft, overhanging pump house, discharge pipe, beacon mast
+      site(cd, 4); const W = 9, cx = S.cx = W / 2 + .5, dp = S.depth, tiers = 5 + (dsRnd() * 2 | 0), lamp = dsRnd() < .5 ? H.so : H.cy;
+      body(cx, -dp / 2, 0, W / 2 + .5, dp / 2, W / 2 + .5, 1); box(cx, -dp / 2, 0, W + 1, dp, W + 1, P.conc); box(cx, -.4, 0, W + 2.6, 1.2, W + 2.6, P.dark);
+      for (let k = 0; k < tiers; k++) {
+        const y = k * 6 + 3; body(cx, y, 0, W / 2, 3, W / 2); box(cx, y, 0, W, 6, W, P.conc); box(cx, y - 2.7, 0, W + .7, .6, W + .7, P.dark);
+        if (dsRnd() < .85) glo(cx - W / 2 - .1, y + .6, 0, .3, 1.2, W * .62, lamp, .6 + dsRnd() * .4);
+        for (const sz of [-1, 1]) if (dsRnd() < .65) glo(cx + 1, y + .6, sz * (W / 2 + .1), W * .4, 1, .3, H.so, .5 + dsRnd() * .5);
+        cyl(cx + W / 2 + 1, y, 2.2, .8, 6, 1, P.teal); cyl(cx + W / 2 + .7, y, -1.4, .5, 6, 1, P.rust);
+      }
+      const hy = tiers * 6;
+      for (const ix of [-1, 1]) for (const iz of [-1, 1]) {
+        const x = cx + ix * 3.4, z = iz * 3.4; body(x, hy + 4, z, 3.4, 4, 3.4); box(x, hy + 4, z, 6.8, 8, 6.8, P.dark); box(x, hy + 8.4, z, 3, 1, 3.6, P.steel);
+        glo(cx + ix * 6.9, hy + 5, z, .3, 1.4, 5.6, H.cy); glo(x, hy + 5, iz * 6.9, 5.6, 1.4, .3, H.cy); glo(cx + ix * 6.9, hy + 1.6, z, .3, .5, 6.2, H.so, .6);
+      }
+      body(cx - W / 2 - 3, hy - 4, 0, 3.5, 1.5, 1.5, 2); cyl(cx - W / 2 - 3, hy - 4, 0, 1.5, 7, 0, P.teal); cyl(cx - W / 2 - 6.2, hy - 4, 0, 1.8, .5, 0, P.dark); glo(cx - W / 2 - 6.6, hy - 4, 0, .25, 1.6, 1.6, H.cy);
+      body(cx, hy + 14, 0, .6, 6, .6); box(cx, hy + 14, 0, .6, 12, .6, P.steel); pulse(glo(cx, hy + 20.5, 0, 1.4, 1.4, 1.4, H.al), 2);
+      brace(cx - W / 2, 9, 0, S.side); done(hy + 21, .5, 7, 0);
+    },
+    stack(cd) { // vent stack: tall banded chimney with a burning flare
+      site(cd, 4); const r = 3.1, cx = S.cx = r + .9, dp = S.depth, tiers = 7;
+      body(cx, -dp / 2, 0, r + .6, dp / 2, r + .6, 1); cyl(cx, -dp / 2, 0, r + .5, dp, 1, P.conc); cyl(cx, -.3, 0, r + 1.4, 1, 1, P.dark);
+      for (let k = 0; k < tiers; k++) {
+        const y = k * 6.5 + 3.25, rr = r - k * .17; body(cx, y, 0, rr, 3.25, rr); cyl(cx, y, 0, rr, 6.5, 1, k % 3 === 2 ? P.rust : P.conc); cyl(cx, y + 3, 0, rr + .3, .5, 1, P.dark);
+        if (k % 2) for (const a of [0, 1, 2, 3]) { const dx = [1, -1, 0, 0][a], dz = [0, 0, 1, -1][a]; glo(cx + dx * (rr + .35), y + 3, dz * (rr + .35), dz ? 2.4 : .3, .5, dx ? 2.4 : .3, k % 4 === 1 ? H.al : H.wh, .8); }
+        if (k === 4) box(cx, y - 2, 0, rr * 2 + 3.4, .4, rr * 2 + 3.4, P.steel);
+      }
+      const top = tiers * 6.5; body(cx, top + 1.8, 0, 1.3, 1.8, 1.3); cyl(cx, top + .6, 0, 1.4, 1.2, 1, P.dark);
+      pulse(glo(cx, top + 2.4, 0, 2, 2.6, 2, H.so, 1.3), 3); pulse(glo(cx, top + 4.4, 0, 1.1, 1.6, 1.1, H.wh), 3);
+      brace(cx - r, 8, 0, S.side); done(top + 5, .5, 7, 0);
+    },
+    tank(cd) { // overflow tank: three stacked drums on a stilt frame, level gauge facing the channel
+      site(cd, 4); const cx = S.cx = 8.7, dp = S.depth;
+      body(cx, -dp / 2, 0, 6.5, dp / 2, 6.5, 1); for (const ix of [-1, 1]) for (const iz of [-1, 1]) box(cx + ix * 5, -dp / 2, iz * 5, 2.2, dp, 2.2, P.conc); box(cx, -.5, 0, 13.5, 1, 13.5, P.dark);
+      for (const iz of [-1, 1]) {
+        body(cx, 5.2, iz * 5, 6, 5.2, 1); for (const ix of [-1, 1]) box(cx + ix * 5, 5.2, iz * 5, 1.1, 10.4, 1.1, P.steel);
+        beam(cx - 5, .2, iz * 5, cx + 5, 9.8, iz * 5, .5, P.steel); beam(cx + 5, .2, iz * 5, cx - 5, 9.8, iz * 5, .5, P.steel); box(cx, 9.9, iz * 5, 12, .9, 1.3, P.dark);
+      }
+      for (let k = 0; k < 3; k++) {
+        const y = 13.15 + k * 5.5; body(cx, y, 0, 7.5, 2.75, 7.5); cyl(cx, y, 0, 7.5, 5.5, 1, k === 1 ? P.rust : P.teal); cyl(cx, y + 2.55, 0, 7.75, .45, 1, P.dark);
+        glo(cx - 7.62, y, 0, .3, 4.8, 1.4, H.cy, k === 2 ? .25 : 1); for (const sz of [-1, 1]) glo(cx, y + 1, sz * 7.62, 1.8, .5, .3, H.so, .8);
+      }
+      body(cx, 27.6, 0, 7.8, 1, 7.8); cyl(cx, 27.3, 0, 7.9, .8, 1, P.dark); cyl(cx + 2.5, 29.2, 1.5, .7, 3, 1, P.steel);
+      for (let a = 0; a < 8; a++) glo(cx + Math.cos(a * PI / 4) * 7.5, 28, Math.sin(a * PI / 4) * 7.5, .7, .7, .7, H.so);
+      body(cx, 31.5, 0, .5, 3.5, .5); box(cx, 31, 0, .5, 6.4, .5, P.steel); pulse(glo(cx, 34.6, 0, 1.3, 1.3, 1.3, H.al), 2);
+      body(cx - 9.7, 12.5, 3, 2.6, 1.1, 1.1, 2); cyl(cx - 9.7, 12.5, 3, 1.1, 5.2, 0, P.rust); glo(cx - 12.4, 12.5, 3, .25, 1.2, 1.2, H.so);
+      brace(cx - 5, 8, -5, S.side); done(35, 1.2, 8, 0);
+    },
+    gantry(cd) { // gantry crane straddling the channel: twin box girders, machinery house, cab and hook
+      site(cd, 0); const X = S.legX = S.half + 5.5, dp = S.depth, L = 2 * X + 7, sl = L / 6, sgn = cd.i % 32 ? 1 : -1; S.legTop = 25; S.lean = .2;
+      for (const sg of [-1, 1]) {
+        body(sg * X, -dp / 2, 0, 2, dp / 2, 8.4, 1); box(sg * X, -dp / 2, 0, 4, dp, 16.8, P.conc); box(sg * X, -.4, 0, 5.2, 1, 18, P.dark);
+        for (const lv of [0, 1]) {
+          const y0 = lv * 12.5; body(sg * X, y0 + 6.25, 0, 1.4, 6.25, 8).leg = sg;
+          for (const sz of [-1, 1]) { box(sg * X, y0 + 6.25, sz * 7, 1.9, 12.5, 1.9, P.haz); glo(sg * (X - 1.02), y0 + 6.5, sz * 7, .2, 4, .6, H.so, .8); }
+          box(sg * X, y0 + 12, 0, 1.3, 1, 14, P.steel); beam(sg * X, y0 + .6, lv ? 7 : -7, sg * X, y0 + 11.6, lv ? -7 : 7, .8, P.steel);
+          if (lv) { for (const sz of [-1, 1]) { pulse(glo(sg * X, 29.6, sz * 7, 1.3, 1.3, 1.3, H.al), 2); beam(sg * X, 17, sz * 3.6, sg * (X - 7.5), 24.8, sz * 3.6, .9, P.haz); } }
+        }
+      }
+      for (let k = 0; k < 6; k++) {
+        const x = -L / 2 + (k + .5) * sl; body(x, 26.9, 0, sl / 2, 1.9, 4.6, 2);
+        for (const sz of [-1, 1]) { box(x, 26.7, sz * 3.6, sl, 3.4, 1.8, P.haz); glo(x, 24.9, sz * 3.6, 3.2, .25, 1.1, H.so); glo(x, 26.7, sz * 4.56, sl * .55, .4, .15, H.cy, .7); }
+        box(x, 28.6, 0, 1.2, .5, 7.2, P.steel);
+      }
+      const tx = -S.half * .35; body(tx, 26.5, 0, 3.4, 6, 4.6);
+      box(tx, 30.3, 0, 6.5, 3, 9.2, P.dark); glo(tx, 30.6, 4.66, 5, .8, .15, H.so, .7); glo(tx, 30.6, -4.66, 5, .8, .15, H.so, .7);
+      box(tx + 1.6, 22.4, 0, 3.4, 3, 4, P.steel); for (const sz of [-1, 1]) glo(tx + 1.6, 22.8, sz * 2.05, 2.8, 1.2, .15, H.cy); glo(tx + 3.35, 22.8, 0, .15, 1.2, 3.2, H.cy);
+      body(tx - 1.6, 17.6, 0, .9, 6.2, .9); box(tx - 1.6, 18.6, 0, .3, 10.4, .3, P.dark); box(tx - 1.6, 12.6, 0, 1.7, 1.6, 1.7, P.rust); glo(tx - 1.6, 11.7, 0, .7, .25, .7, H.al);
+      brace(sgn * (X - .9), 11, 0, sgn); done(31.5, 0, 26, 0);
+    },
+    pipes(cd) { // pipe bridge: three mains carried over the channel inside a truss, on trestle towers
+      site(cd, 0); const X = S.legX = S.half + 5, dp = S.depth, L = 2 * (X + 4.6), sl = L / 6, cols = [P.teal, P.rust, P.pale], sgn = cd.i % 32 ? 1 : -1, py = 18.6; S.legTop = 16.5; S.lean = .2;
+      for (const sg of [-1, 1]) {
+        body(sg * X, -dp / 2, 0, 1.8, dp / 2, 6.5, 1); box(sg * X, -dp / 2, 0, 3.6, dp, 13, P.conc); box(sg * X, -.4, 0, 4.8, 1, 14, P.dark);
+        body(sg * (X + 4.6), (py - dp) / 2, 0, 1.6, (py + dp) / 2, 5.2, 1); for (let k = 0; k < 3; k++) cyl(sg * (X + 4.6), (py - dp) / 2, (k - 1) * 3.6, 1.6, py + dp, 1, cols[k]);
+        body(sg * X, 8.3, 0, 1.6, 8.3, 6.5).leg = sg;
+        for (const sz of [-1, 1]) { beam(sg * X, 0, sz * 6, sg * X, 16.4, sz * 2.4, 1.4, P.steel); glo(sg * (X - .9), 8, sz * 4.3, .2, 3.4, .5, H.cy, .8); }
+        box(sg * X, 16.6, 0, 3.4, .8, 11.5, P.dark); box(sg * X, 8, 0, .8, .8, 8.6, P.steel); for (const sz of [-1, 1]) pulse(glo(sg * X, 25.6, sz * 4.4, 1.2, 1.2, 1.2, H.al), 2);
+      }
+      for (let k = 0; k < 6; k++) {
+        const x = -L / 2 + (k + .5) * sl; body(x, py, 0, sl / 2, 1.8, 5.2, 2);
+        for (let j = 0; j < 3; j++) { cyl(x, py, (j - 1) * 3.6, 1.6, sl, 0, cols[j]); cyl(x - sl / 2 + .3, py, (j - 1) * 3.6, 1.9, .45, 0, P.dark); }
+        glo(x, py - 1.75, 0, 2.6, .2, .9, H.so, .9);
+        body(x, 22.8, 0, sl / 2, 2.4, 4.8); // truss over the mains
+        for (const sz of [-1, 1]) { box(x, 24.8, sz * 4.4, sl, .8, .8, P.steel); box(x - sl / 2 + .4, 22.6, sz * 4.4, .7, 4.4, .7, P.steel); beam(x - sl / 2, 20.6, sz * 4.4, x + sl / 2, 24.6, sz * 4.4, .55, P.steel); glo(x, 25.35, sz * 4.4, sl * .5, .2, .2, k % 2 ? H.cy : H.so, .8); }
+        box(x, 20.6, 0, sl, .3, 2.4, P.dark); box(x, 24.8, 0, .6, .6, 8.8, P.steel);
+        if (k === 2 || k === 3) { box(x, 22.2, 0, 3.4, 2.8, 2.8, P.dark); glo(x, 22.5, 1.45, 2.6, 1.1, .15, H.so); glo(x, 22.5, -1.45, 2.6, 1.1, .15, H.so); }
+      }
+      brace(sgn * (X - .9), 8, 0, sgn); done(26, 0, py, 0);
+    },
+    tower(cd) { // showpiece: a tower block already leaning toward the channel
+      site(cd, 5, .11); S.show = true; D.show = S; S.cx = 9; const dp = S.depth, tiers = 8;
+      body(9, -dp / 2, 0, 8.4, dp / 2, 11.4, 1); box(9, -dp / 2, 0, 16.8, dp, 22.8, P.conc);
+      for (let k = 0; k < 14; k++) glo(.58, -3 - dsRnd() * 24, (dsRnd() - .5) * 18, .25, 1.4, 3.6, win(), .22);
+      for (let t = 0; t < tiers; t++) for (const ix of [0, 1]) for (const iz of [0, 1]) {
+        if (t === tiers - 1 && ix === 1 && iz === 0) continue; // a bite already missing from the top corner
+        const x = 5 + ix * 8, y = t * 7.5 + 3.75, z = (iz - .5) * 11; body(x, y, z, 4, 3.75, 5.5);
+        box(x, y, z, 8, 7.5, 11, (t + ix + iz) % 3 ? P.conc : P.pale); box(x, y - 3.5, z, 8.3, .5, 11.3, P.dark);
+        const xf = ix ? 17.13 : .87, zf = z + (iz ? 5.63 : -5.63);
+        for (const row of [-1.2, 2.3]) {
+          for (const sg of [-2.6, 2.6]) if (dsRnd() < .55) glo(xf, y + row, z + sg, .25, 1.5, 4.4, win(), .16 + dsRnd() * .3);
+          for (const sg of [-1.9, 1.9]) if (dsRnd() < .5) glo(x + sg, y + row, zf, 3.2, 1.5, .25, win(), .16 + dsRnd() * .3);
+        }
+        if (!ix && iz && t >= 2 && t <= 6) { // vertical sign fin on the channel face, abstract glyph bars
+          box(-.5, y, 8.6, 2.6, 7.5, .5, P.dark);
+          for (const gy of [-2.4, 0, 2.4]) for (const sz of [-1, 1]) { const w = .7 + dsRnd() * 1.5; glo(-.5 + (dsRnd() - .5) * (2.2 - w), y + gy, 8.6 + sz * .32, w, 1.2 + dsRnd() * .6, .12, H.cy, .8); }
+        }
+      }
+      const ty = tiers * 7.5; body(5, ty + 1.8, 2, 4, 1.8, 5); box(5, ty + 1.8, 2, 8, 3.6, 10, P.dark); glo(.9, ty + 2, 2, .25, 1.2, 8, H.so, .6);
+      body(11, ty + 2.4, 6, 2.7, 2.4, 2.7); cyl(11, ty + 2.4, 6, 2.6, 4.4, 1, P.teal); for (const a of [-1, 1]) box(11 + a * 1.6, ty + .3, 6, .4, .6, 4, P.steel);
+      body(4, ty + 9, 5, .6, 5.4, .6); box(4, ty + 9, 5, .6, 10.8, .6, P.steel); box(4, ty + 11, 5, 3, .3, .3, P.steel); pulse(glo(4, ty + 14.8, 5, 1.5, 1.5, 1.5, H.al), 2);
+      brace(1, 10, 0, S.side); done(ty + 15, 0, 9, 0); S.target.r = 20;
+    },
+  };
+  for (const cd of dsPlan(tr, water)) types[cd.type](cd);
+
+  // rubble pool: single lit boxes, sized and coloured when a body shatters
+  S = null; for (let k = 0; k < dsNRUB; k++) { const b = dsMkBody(null, 0, 0, 0, 1, 1, 1); b.rub = true; b.st = 6; b.parts.push({ kind: 0, idx: D.cnt[0]++, col: new T3.Color(), k: 1, lm: new T3.Matrix4() }); D.rub.push(b); }
+  D.mesh = [new T3.InstancedMesh(dsBoxG, dsLit, Math.max(1, D.cnt[0])), new T3.InstancedMesh(dsCylG, dsLit, Math.max(1, D.cnt[1])), new T3.InstancedMesh(dsBoxG, dsGlowMat, Math.max(1, D.cnt[2]))];
+  for (const m of D.mesh) { m.frustumCulled = false; m.instanceMatrix.setUsage(T3.DynamicDrawUsage); m.setMatrixAt(0, dsNone); m.setColorAt(0, dsCol.setRGB(0, 0, 0)); D.group.add(m); }
+  return D;
+}
+
+/* ---------- instance writes ---------- */
+function dsWrite(D, b) { dsMa.compose(b.pos, b.q, dsUnit); for (const p of b.parts) { dsMb.multiplyMatrices(dsMa, p.lm); D.mesh[p.kind].setMatrixAt(p.idx, dsMb); } D.dirty = true; }
+function dsHide(D, b) { for (const p of b.parts) D.mesh[p.kind].setMatrixAt(p.idx, dsNone); D.dirty = true; }
+function dsGlow(D, b, lf) { for (const p of b.parts) if (p.kind === 2) D.mesh[2].setColorAt(p.idx, dsCol.copy(p.col).multiplyScalar(p.k * lf)); }
+function dsPose(b) { const S = b.S; dsQa.setFromAxisAngle(S.axis, S.ang); b.pos.copy(b.rest).sub(S.pivot).applyQuaternion(dsQa).add(S.pivot); b.q.copy(dsQa).multiply(S.q); }
+function dsUnhaz(D, b) {
+  const H = SD.hazards, k = H.indexOf(b.hz), j = D.haz.indexOf(b);
+  if (k >= 0) { H[k] = H[H.length - 1]; H.pop(); } if (j >= 0) { D.haz[j] = D.haz[D.haz.length - 1]; D.haz.pop(); }
+}
+function dsGone(D, b) { dsUnhaz(D, b); b.st = 6; dsHide(D, b); }
+function dsRestore(D, S) { // put one structure back together
+  S.st = 0; S.ang = S.om = S.t = 0; S.left = S.kept = S.bigs = 0; S.arm = true; S.target.alive = true;
+  for (const b of S.bodies) { if (b.hz) dsUnhaz(D, b); b.st = 0; b.n = 0; b.fl = 0; b.pos.copy(b.rest); b.q.copy(S.q); dsWrite(D, b); dsGlow(D, b, 1); for (const p of b.parts) if (p.kind < 2) D.mesh[p.kind].setColorAt(p.idx, p.col); }
+}
+function dsReset(D) {
+  for (const b of D.live) b.live = false; D.live.length = 0;
+  for (const S of D.structs) dsRestore(D, S);
+  for (const b of D.rub) { if (b.hz) dsUnhaz(D, b); b.st = 6; dsHide(D, b); }
+  D.haz.length = 0; D.scripted = false; for (const m of D.mesh) if (m.instanceColor) m.instanceColor.needsUpdate = true;
+}
+
+/* ---------- collapse ---------- */
+function dsCollapse(S, from) { // from: optional world position of the blast, decides which leg of a span gives way
+  const D = dsCur; if (!D || !S || S.st) return false;
+  S.st = 1; S.ang = 0; S.om = .16; S.t = 0; S.rum = 0; S.target.alive = false; S.left = 0;
+  if (S.side) { S.pivot.set(.5, 0, 0).applyMatrix4(S.M); S.axis.copy(S.zAxis).applyAxisAngle(dsUp, (Math.random() - .5) * .5); }
+  else {
+    let sg = S.weak ? S.weak.sg : 1; if (from) { dsA.copy(from).sub(S.target.pos); sg = dsA.x * S.M.elements[0] + dsA.z * S.M.elements[2] < 0 ? -1 : 1; }
+    S.pivot.set(-sg * S.legX, S.legTop, 0).applyMatrix4(S.M); S.axis.copy(S.zAxis).multiplyScalar(-sg);
+    for (const b of S.bodies) if (!b.fixed && b.brk) b.brk = b.leg === sg ? .01 + Math.random() * .04 : b.leg ? .1 + Math.random() * .06 : .05 + .28 * (1 - Math.abs(b.c.x + sg * S.legX) / (2 * S.legX)) + Math.random() * .06;
+  }
+  for (const b of S.bodies) { if (b.fixed) continue; b.st = 1; b.n = 0; b.t = 0; b.life = 0; b.fl = .3 + Math.random() * 1.3; S.left++; if (!b.live) { b.live = true; D.live.push(b); } }
+  const p = S.target.pos; dsSfx('collapse', 1.1, p); dsShake(p, .8, 340);
+  for (let k = 0; k < 10; k++) dsPuff(S.pivot, 16, 5, .13, 3); dsSparks(S.weak ? S.weak.pos : S.pivot, 40, 2, 26, 12, 3.2, 1.3, .3);
+  return true;
+}
+function dsLaneOK(D, s, th, hr, f) { // would a big block at (s, th) still leave a free lane at least 7.5 m wide across the surface?
+  let m = 0; const need = 7.5 / f.R, A = Math.min(f.A, PI);
+  dsIvL[m] = th - (hr + 1.2) / f.R; dsIvH[m++] = th + (hr + 1.2) / f.R;
+  for (const b of D.haz) { if (!b.big || m >= 40) continue; const g = mod(b.s - s + track.len / 2, track.len) - track.len / 2; if (Math.abs(g) > 14 + hr + b.hr) continue; dsIvL[m] = b.th - (b.hr + 1.2) / f.R; dsIvH[m++] = b.th + (b.hr + 1.2) / f.R; }
+  for (let a = -1; a < m; a++) { // a free gap can only start at the left edge or where a block ends
+    const lo = a < 0 ? -A : dsIvH[a]; if (lo >= A) continue; let hi = A;
+    for (let k = 0; k < m; k++) { if (dsIvL[k] <= lo + 1e-4 && dsIvH[k] > lo + 1e-4) { hi = lo; break; } if (dsIvL[k] > lo) hi = Math.min(hi, dsIvL[k]); }
+    if (hi - lo >= need) return true;
+  }
+  return false;
+}
+function dsRubble(D, src, big) { // one pooled block thrown out of a shattering body
+  const b = D.rub[D.rubNext]; D.rubNext = (D.rubNext + 1) % dsNRUB; if (b.hz) dsUnhaz(D, b);
+  if (big) b.h.set(2.3 + Math.random() * 1.2, 1.2 + Math.random() * .8, 1.9 + Math.random() * 1.2); else b.h.set(.5 + Math.random() * .9, .35 + Math.random() * .6, .5 + Math.random() * .9);
+  b.rad = b.h.length(); b.ext = Math.max(.6, Math.min(b.h.x, b.h.y, b.h.z)); b.hr = Math.max(b.h.x, b.h.z) * .9; b.big = big; b.S = src.S || null;
+  const p = b.parts[0]; p.lm.makeScale(b.h.x * 2, b.h.y * 2, b.h.z * 2); let col = dsPAL.conc; for (const sp of src.parts) if (sp.kind < 2) { col = sp.col; break; }
+  D.mesh[0].setColorAt(p.idx, p.col.copy(col).multiplyScalar(.42 + Math.random() * .3)); D.mesh[0].instanceColor.needsUpdate = true;
+  b.pos.set((Math.random() - .5) * src.h.x, (Math.random() - .5) * src.h.y, (Math.random() - .5) * src.h.z).applyQuaternion(src.q).add(src.pos);
+  rv(b.vel, big ? 8 : 18).addScaledVector(src.vel, .5); if (src.S) b.vel.addScaledVector(src.S.zAxis, (Math.random() - .5) * (big ? 22 : 30)); rv(b.w, big ? 3 : 9); b.q.set(Math.random() - .5, Math.random() - .5, Math.random() - .5, Math.random() - .5).normalize();
+  const L = track.locate(b.pos, src.i, dsLoc), f = L.f; dsF.copy(f.b).multiplyScalar(L.x / L.r).addScaledVector(f.n, -L.y / L.r); // start inside the channel and heading off the surface
+  if (Math.abs(L.th) <= f.A && L.r > f.R - b.ext - .3 && L.r < f.R + 8) b.pos.addScaledVector(dsF, f.R - b.ext - .3 - L.r);
+  b.vel.addScaledVector(dsF, -Math.max(0, b.vel.dot(dsF)) - 4 - Math.random() * (big ? 5 : 10));
+  b.st = 2; b.n = 0; b.t = 0; b.life = 0; b.i = L.i; b.fl = 0; if (!b.live) { b.live = true; D.live.push(b); }
+  return b;
+}
+function dsImpact(b, vr) { // dust, sparks, shake and sound for a body hitting the channel
+  const sz = clamp(b.rad / 6, .15, 1.2), hit = clamp(vr / 30, .2, 1.2);
+  for (let k = 0; k < 1 + sz * 4; k++) dsPuff(b.pos, b.rad, 4, .1 + .06 * sz, 2.6);
+  dsSparks(b.pos, 6 + sz * 22 | 0, b.rad * .5, 14 + vr * .4, 6, 3.2, 1.4, .3); dsSparks(b.pos, 4 + sz * 10 | 0, b.rad * .6, 10, 8, .4, .55, .6);
+  dsShake(b.pos, sz * hit * 1.5, 150 + b.rad * 18); dsSfx('debris', clamp(sz * hit * 1.4, .15, 1.3), b.pos);
+}
+function dsSettle(D, b, L, f) { // come to rest lying on the flattest side, then publish as a hazard
+  let best = -1, bk = 1, bs = 1; b.nrm.copy(dsE).negate();
+  for (let k = 0; k < 3; k++) { dsA.set(k === 0 ? 1 : 0, k === 1 ? 1 : 0, k === 2 ? 1 : 0).applyQuaternion(b.q); const d = dsA.dot(b.nrm), sc = Math.abs(d) / b.h.getComponent(k); if (sc > best) { best = sc; bk = k; bs = d < 0 ? -1 : 1; } }
+  dsA.set(bk === 0 ? bs : 0, bk === 1 ? bs : 0, bk === 2 ? bs : 0).applyQuaternion(b.q); dsQa.setFromUnitVectors(dsA, b.nrm); b.tq.copy(dsQa).multiply(b.q);
+  b.hk = b.h.getComponent(bk); b.hr = Math.max(bk === 0 ? 0 : b.h.x, bk === 1 ? 0 : b.h.y, bk === 2 ? 0 : b.h.z) * .9; b.big = b.hr >= 2;
+  b.s = L.s; b.th = L.th;
+  if (b.big && !dsLaneOK(D, b.s, b.th, b.hr, f)) { for (let k = 0; k < 3; k++) dsPuff(b.pos, b.rad, 4, .12, 2.5); dsSparks(b.pos, 14, b.rad * .5, 12, 6, .4, .55, .6); dsGone(D, b); return; }
+  b.tp.copy(b.pos).addScaledVector(dsE, b.ext).addScaledVector(b.nrm, b.hk * .82); // b.pos sits ext inside the surface here: drop onto it, slightly bedded in
+  b.st = 3; b.t = 0; b.vel.set(0, 0, 0); b.w.set(0, 0, 0); if (!b.life) b.life = 23 + Math.random() * 5; else if (b.life < .6) b.life = .6; dsGlow(D, b, .04); // a punted piece keeps its old clock
+  const h = b.hz || (b.hz = { s: 0, th: 0, r: 0, kind: 'debris', pos: b.pos, big: false }); h.s = b.s; h.th = b.th; h.r = b.hr; h.big = b.big;
+  SD.hazards.push(h); D.haz.push(b);
+}
+function dsStepBody(D, b, dt) { // returns true when the body is finished and leaves the live list
+  const S = b.S;
+  if (b.st === 1) { // still attached to the toppling structure
+    if (S.st !== 1) return true; if (S.ang < b.brk) return false;
+    dsPose(b); dsA.copy(b.pos).sub(S.pivot); b.vel.crossVectors(S.axis, dsA).multiplyScalar(S.om); rv(dsB, 3); b.vel.add(dsB).addScaledVector(S.zAxis, (Math.random() - .5) * (S.side ? 26 : 16)); rv(b.w, 1.8).addScaledVector(S.axis, S.om);
+    b.st = 2; b.t = 0; S.left--; dsSparks(b.pos, 5, b.rad * .6, 9, 2, .9, 2.2, 2.6); if (Math.random() < .5) dsPuff(b.pos, b.rad, 1, .07, 2.2);
+    return false;
+  }
+  if (b.st === 2) {
+    b.t += dt; b.vel.y -= dsGRAV * dt; b.pos.addScaledVector(b.vel, dt);
+    const wl = b.w.length(); if (wl > 1e-3) { dsQa.setFromAxisAngle(dsA.copy(b.w).divideScalar(wl), wl * dt); b.q.premultiply(dsQa); }
+    if (b.pos.y < D.water + 1) { dsF.copy(b.pos); dsF.y = D.water + 1; dsSparks(dsF, 5 + b.rad * 3 | 0, b.rad, 12, 16 + b.rad * 2, .5, .8, .9); if (b.rad > 2) dsPuff(dsF, b.rad, 7, .09, 2.4); dsGone(D, b); return true; }
+    if (b.t > 14) { dsGone(D, b); return true; }
+    if (b.rad > 3 && !b.rub && Math.random() < dt * 5) dsPuff(b.pos, b.rad, 1, .07, 2.2); // dust trail
+    if (b.rad > 1.6 && b.vel.y < -4) for (const c of SD.cars) { // falling masonry swats cars
+      const rr = Math.min(b.rad, 4) + 1.5; if (!(c.dsCool > 0) && c.pos.distanceToSquared(b.pos) < rr * rr) { c.dsCool = 1.2; c.drag = Math.max(c.drag, .5); SD.blast(c, dsA.copy(b.vel).multiplyScalar(.3).addScaledVector(c.n, 7), 5); dsSparks(c.pos, 20, 1, 16, 6, 3.2, 1.4, .3); for (const v of SD.views) if (v.car === c) v.shake = 1.2; dsSfx('debris', 1, c.pos); }
+    }
+    const L = track.locate(b.pos, b.i, dsLoc), f = L.f, r = L.r, R = f.R; b.i = L.i;
+    if (Math.abs(L.th) > f.A + .05) return false;
+    dsE.copy(f.b).multiplyScalar(L.x / r).addScaledVector(f.n, -L.y / r); const vr = b.vel.dot(dsE);
+    if (r > R + .15) { // outside the shell: only the curled-over wall near a pipe mouth can be hit from here
+      if (r - b.ext > R || vr >= 0) return false; b.pos.addScaledVector(dsE, R + b.ext - r); b.vel.addScaledVector(dsE, -1.3 * vr).multiplyScalar(.85); if (!b.n) { b.n = 1; dsImpact(b, -vr); } return false;
+    }
+    if (r + b.ext < R || vr <= 0) return false;
+    b.pos.addScaledVector(dsE, R - b.ext - r); const first = b.n === 0; b.n++;
+    if (first) {
+      dsImpact(b, vr);
+      if (!b.rub) {
+        if (b.rad < 2.2 || (b.keep && S.kept < 3 && dsLaneOK(D, L.s, L.th, b.hr, f))) { if (b.rad >= 2.2) S.kept++; }
+        else { // shatter into pooled rubble: at most a few big blocks per structure, and only where a lane stays open
+          b.vel.addScaledVector(dsE, -1.3 * vr).multiplyScalar(.7);
+          if (b.rad > 3.4 && S.bigs < (S.show ? 7 : 4) && dsLaneOK(D, L.s, clamp(L.th, -.5, .5), 3.2, f)) { S.bigs++; dsRubble(D, b, true); }
+          for (let k = b.rad > 3.4 ? 3 : 2; k > 0; k--) dsRubble(D, b, false);
+          dsGone(D, b); return true;
+        }
+      }
+      b.vel.addScaledVector(dsE, -1.32 * vr).multiplyScalar(.66); rv(dsA, 2.5); b.w.multiplyScalar(.4).add(dsA); return false;
+    }
+    if (Math.abs(L.th) <= Math.min(b.hr >= 2 ? .55 : .8, f.A * .7) && (vr < 9 || b.n > 2)) { dsSettle(D, b, L, f); return b.st === 6; }
+    b.vel.addScaledVector(dsE, -1.2 * vr); if (vr > 3) b.vel.multiplyScalar(.75); else b.vel.multiplyScalar(1 - 1.4 * dt); b.w.multiplyScalar(1 - 3 * dt); return false; // too steep to rest: slide and tumble down the wall
+  }
+  if (b.st === 3) { // easing flat onto the surface
+    b.t += dt; const k = 1 - Math.exp(-16 * dt); b.pos.lerp(b.tp, k); b.q.slerp(b.tq, k);
+    if (b.t > .35) { b.pos.copy(b.tp); b.q.copy(b.tq); b.st = 4; dsWrite(D, b); return true; }
+    return false;
+  }
+  if (b.st === 5) { b.t += dt; b.pos.addScaledVector(b.nrm, -(b.hk * 2 + .6) / 2.4 * dt); if (b.t > 2.4) { dsGone(D, b); return true; } return false; } // sinking away
+  return true;
+}
+function dsHazStep(D, dt) { // settled debris: lifetime and car contact
+  for (let k = D.haz.length - 1; k >= 0; k--) {
+    const b = D.haz[k]; if (b.st !== 3 && b.st !== 4) continue;
+    if ((b.life -= dt) <= 0) { b.life = 0; dsUnhaz(D, b); b.st = 5; b.t = 0; if (!b.live) { b.live = true; D.live.push(b); } continue; }
+    for (const c of SD.cars) {
+      const rr = b.hr + 1.6; if (Math.abs(c.pos.x - b.pos.x) > rr || c.pos.distanceToSquared(b.pos) > rr * rr) continue;
+      if (!b.big) { // small debris: heavy drag, and the piece is punted down the channel
+        c.drag = Math.max(c.drag, .8); dsUnhaz(D, b); b.st = 2; b.n = 1; b.t = 0; rv(b.vel, 5).addScaledVector(c.vel, .55).addScaledVector(c.n, 6 + Math.random() * 6); rv(b.w, 9); if (!b.live) { b.live = true; D.live.push(b); }
+        dsSparks(b.pos, 8, .6, 10, 4, 3.2, 1.4, .3); dsSfx('debris', .35, b.pos); break;
+      }
+      const sp = c.vel.length();
+      if (c.on && sp > 30 && !(c.dsCool > 0)) { // big block at speed: launched and tumbling
+        c.dsCool = 1.2; c.drag = Math.max(c.drag, .6); SD.blast(c, dsA.copy(c.vel).multiplyScalar(-.3).addScaledVector(c.n, 11 + sp * .05), 5);
+        dsSparks(c.pos, 30, 1, 20, 6, 3.2, 1.4, .3); dsPuff(b.pos, b.rad, 4, .1, 2); for (const v of SD.views) if (v.car === c) v.shake = 1.2; dsSfx('debris', 1, b.pos); b.life -= 7;
+      } else if (c.on) { const sg = c.th >= b.th ? 1 : -1; c.th += sg * 10 * dt / track.R[c.i]; if (c.vs > 14) c.vs *= 1 - 2.5 * dt; c.drag = Math.max(c.drag, .2); } // slow: shouldered round it
+    }
+  }
+}
+function dsTriggers(D, dt) {
+  const R = SD.race, len = track.len;
+  for (const c of SD.cars) if (c.dsCool > 0) c.dsCool -= dt;
+  for (const S of D.structs) { // a fast car riding the lip takes out the marked brace
+    if (S.st || !S.weak) continue;
+    for (const c of SD.cars) {
+      if (!c.on || Math.abs(c.vs) < 38 || c.th * S.weak.sg < S.A - 2.4 / track.R[S.i]) continue; const g = mod(S.s - c.s + len / 2, len) - len / 2; if (Math.abs(g) > 3.2) continue;
+      c.vs *= .8; c.drag = Math.max(c.drag, .3); c.scrape = Math.max(c.scrape, 30); dsCollapse(S, null); break;
+    }
+  }
+  if (!R || R.phase === 'count' || !R.order.length) return;
+  const lead = R.order[0], reach = Math.max(150, lead.vs * 2.5);
+  if (R.demo) { // attract mode: things come down now and then, and are rebuilt once the pack is far away
+    for (const S of D.structs) {
+      const g = mod(S.s - lead.s + len / 2, len) - len / 2;
+      if (S.st === 2) { if ((S.t += dt) > 40 && Math.abs(g) > 400) dsRestore(D, S); }
+      else if (!S.st) { if (g > 40 && g < reach) { if (S.arm) { S.arm = false; if (Math.random() < (S.show ? .5 : .22)) dsCollapse(S, null); } } else if (g < -30 || g > reach + 80) S.arm = true; }
+    }
+    return;
+  }
+  const S = D.show; // scripted: the showpiece comes down on the final lap as the leader bears in
+  if (S && !S.st && !D.scripted && !lead.finished && lead.lap >= R.laps) { const g = mod(S.s - lead.s + len / 2, len) - len / 2; if (g > 30 && g < reach) { D.scripted = true; dsCollapse(S, null); } }
+}
+
+/* ---------- wiring ---------- */
+SD.on('track', tr => { if (dsCur) scene.remove(dsCur.group); dsCur = tr.dsSet || (tr.dsSet = dsBuild(tr)); scene.add(dsCur.group); dsReset(dsCur); SD.targets = dsCur.targets; });
+SD.on('raceSetup', () => { if (dsCur) dsReset(dsCur); for (const c of SD.pool) c.dsCool = 0; });
+SD.on('explosion', (pos, radius) => {
+  const D = dsCur; if (!D || !pos) return; const rad = radius || 12;
+  for (const S of D.structs) { if (S.st) continue; for (const p of S.probes) if (p.distanceTo(pos) < rad + 10) { dsCollapse(S, pos); break; } }
+  for (let k = D.haz.length - 1; k >= 0; k--) { const b = D.haz[k]; if (b.pos.distanceTo(pos) > rad + b.hr) continue; dsSparks(b.pos, 16, b.rad * .5, 22, 8, 3.2, 1.4, .3); dsPuff(b.pos, b.rad, 5, .12, 2); dsGone(D, b); }
+});
+SD.on('step', dt => {
+  const D = dsCur; if (!D) return; if (dsSfxT > 0) dsSfxT -= dt;
+  dsTriggers(D, dt);
+  for (const S of D.structs) {
+    if (S.st !== 1) continue;
+    S.om += S.k * Math.sin(S.ang + S.lean) * dt; S.ang += S.om * dt; S.t += dt;
+    if ((S.rum -= dt) < 0) { S.rum = .1; dsPuff(S.pivot, 14, 4, .09, 2.6); dsSparks(S.pivot, 4, 4, 14, 6, 3.2, 1.4, .3); dsShake(S.pivot, .4, 280); }
+    if (S.left <= 0) { S.st = 2; S.t = 0; }
+  }
+  for (let k = D.live.length - 1; k >= 0; k--) { const b = D.live[k]; if (dsStepBody(D, b, dt)) { D.live[k] = D.live[D.live.length - 1]; D.live.pop(); b.live = false; } }
+  dsHazStep(D, dt);
+});
+SD.on('frame', dt => {
+  const D = dsCur; if (!D) return; dsT += dt;
+  for (const b of D.live) {
+    if (b.st === 6) continue; if (b.st === 1) dsPose(b); dsWrite(D, b);
+    if (b.fl > 0) { b.fl -= dt; dsGlow(D, b, b.fl > 0 ? (Math.random() < .55 ? 1 : .08) : .04); }
+  }
+  for (const e of D.pulse) { // beacons blink, the weak brace flashes, flares flicker
+    if (e.S.st) continue; const p = e.p, k = e.mode === 1 ? (Math.sin(dsT * 7 + e.ph) > 0 ? 1.15 : .3) : e.mode === 2 ? ((dsT * .9 + e.ph) % 1 < .45 ? 1 : .12) : .65 + Math.random() * .5;
+    D.mesh[2].setColorAt(p.idx, dsCol.copy(p.col).multiplyScalar(p.k * k));
+  }
+  D.mesh[2].instanceColor.needsUpdate = true;
+  if (D.dirty) { D.dirty = false; for (const m of D.mesh) m.instanceMatrix.needsUpdate = true; }
+  for (let i = 0; i < dsNDUST; i++) { // dust: quick fade in, slow drift and fade out
+    const o = i * 3; if (dsDL[i] <= 0) { dsDC[o] = dsDC[o + 1] = dsDC[o + 2] = 0; continue; }
+    const u = Math.max(0, (dsDL[i] -= dt) / dsDM[i]), a = Math.min(1, (1 - u) * 7) * u * dsDB[i], dr = 1 - 1.2 * dt;
+    dsDV[o] *= dr; dsDV[o + 1] *= dr; dsDV[o + 2] *= dr; dsDP[o] += dsDV[o] * dt; dsDP[o + 1] += dsDV[o + 1] * dt; dsDP[o + 2] += dsDV[o + 2] * dt;
+    dsDC[o] = .55 * a; dsDC[o + 1] = .66 * a; dsDC[o + 2] = .7 * a;
+  }
+  dsDustGeo.attributes.position.needsUpdate = true; dsDustGeo.attributes.color.needsUpdate = true;
+});
+SD.dsCollapse = t => dsCollapse(t && t.ds ? t.ds : dsCur && dsCur.structs[t | 0], null); // direct hook for weapons and tests: pass an SD.targets entry or an index
