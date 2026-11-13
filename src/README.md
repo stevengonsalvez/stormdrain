@@ -7,6 +7,7 @@ so top-level names are shared between files. three.js r128 is the global `THREE`
 Test: `./build.sh && python3 test/smoke.py 2 <outdir>` (headless Chrome, prints race result JSON, writes
 `title.png` and `race.png` to outdir, exits 1 on page error or NaN). `window.__sd` is `SD` for console poking.
 `SD.simulate(seconds)` runs the fixed-step sim without rendering.
+Between rendered frames `car.pos` and `car.q` hold a blend of the last two fixed steps (`SD.blend(a)`, called by the frame loop); `SD.stepAll` puts the true pose back first, so step handlers never see the blend.
 
 ## Files and owners
 
@@ -51,7 +52,7 @@ Signed gap along the track from a to b: `mod(b - a + track.len / 2, track.len) -
 - Daylight tracks (optional `trackDef` fields, see the comment above the defs in 10-track.js): `world: 'desert'` picks the desert builder in 11-world.js, `upright` with `free` control point ranges, `ground` (floor height, also `track.water`), `kinds` (surface names, read back per sample as `track.kind[i]`, an index into `def.kinds`). The built track adds `shade[i]` (0 to 1, how covered the sample is), `clear [[s0, s1]]` (stretches with empty margins, the only places the destruct module adds its own structures), `sky`, and `landmarks`: the world builder draws none of the listed ones, only their ground shadow, which each entry's `hide()` / `show()` lifts and restores as its destruct target falls and resets. `SD.targets` lists landmark structures first, in landmark order. A landmark entry with `ghost: true` (or `def.dsGhost = true`) tells the destruct module a static mesh already stands there, so it shows its own pieces only once the structure falls.
 - `trackDef.landmarks [{kind, pos, s?, h?}]` (optional): tall scenery near the track, `pos` is the base at ground level. The destruct module rebuilds each as a collapsible structure (`tower`, `tailfin`, `hangar`, anything else is a plain tower). `def.dsProcedural = false` stops it adding its own.
 - `SD.targets`: `[{pos, alive, r, kind}]` destructible scenery, replaced on every `track`. An `explosion` within radius + 10 m of `pos` collapses it, or call `SD.dsCollapse(target)`. Optional for other modules.
-- `SD.wp`: weapons API `{K, ids, use(car), hit(car, power, owner, kind), give(car, id), stats()}`. Item ids: `eel` (homing), `sluice` (surge), `valve` (shield), `fatberg` (mine), `hammer` (shock). Cars carry `shield` and `warn` (seconds).
+- `SD.wp`: weapons API `{K, ids, use(car), hit(car, power, owner, kind), give(car, id), stats()}`. Item ids (players see `name`): `eel` SEEKER (kind `homing`), `sluice` SURGE (`surge`), `valve` SHIELD (`shield`), `fatberg` MINE (`mine`), `hammer` SHOCKWAVE (`shock`), `stasis` SLOW-MO (`slow`). Cars carry `shield`, `warn`, `slow` (seconds its time runs at half rate, applied by `SD.stepAll`), `slowing` (seconds its own slow-mo has left) and `lock` (the car a held seeker would chase, drawn as the HUD reticle).
 - `SD.items`: registry `id -> {name}` for whatever `car.item` holds. The HUD shows `SD.items[car.item].name`.
 - `SD.blast(car, impulseVec3, spin)`: knock a car off the surface, tumbling. It lands on either side and keeps going.
 - `SD.respawn(car)`, `SD.setupRace(humans, ai, demo)`, `SD.loadTrack(i)`, `SD.layout(players, orbit)`.
