@@ -30,7 +30,7 @@ const aiPilot = { name: 'AUTO', pace: 0, late: 0, wob: 0, line: .6, roof: 0, bia
 const aiLevels = [{ pow: .93, ahead: .06, behind: .015, use: .45, mercy: 25 }, { pow: .98, ahead: .035, behind: .035, use: .8, mercy: 10 }, { pow: .985, ahead: .02, behind: .05, use: 1, mercy: 4 }];
 const aiCand = new Float32Array(24), aiOm = new Uint8Array(8), aiOt = new Float32Array(8), aiOu = new Float32Array(8), aiOg = new Float32Array(8), aiOv = new Float32Array(8);
 const AI_HZ = 12, aiHt = new Float32Array(AI_HZ), aiHf = new Float32Array(AI_HZ), aiHr = new Float32Array(AI_HZ), aiHd = new Float32Array(AI_HZ), aiHs = new Float32Array(AI_HZ);
-const aiU = V(), aiRt = V(), aiFw = V(), aiGhost = newCar(99);
+const aiU = V(), aiRt = V(), aiFw = V(), aiGhost = newCar(99); aiGhost.noFork = true; // the crest test car never turns off into an alternate route
 const aiRef = new Float64Array(1); // rubber-band reference total, in a typed slot so the write every step cannot allocate
 let aiTk = null, aiTick = 0, aiRefOn = false;
 const aiWrap = x => x - 2 * PI * Math.floor((x + PI) / (2 * PI));
@@ -164,7 +164,7 @@ SD.on('raceSetup', R => {
     const c = cs[k], a = c.ai || aiInit(c), p = a.p = c.human ? aiPilot : aiCrew[c.id % aiCrew.length];
     if (!c.human) c.name = p.name;
     a.bias = c.human ? 0 : p.bias + (rn() - .5) * .06; a.day = (rn() - .5) * .05; a.ph = rn() * 2 * PI; a.per = 2 * PI / (22 + rn() * 20); a.react = p.react * (.6 + rn() * .8);
-    a.side = c.th < 0 ? -1 : 1; a.off = c.th - aiPref(a, c.i); a.stuck = 0; a.lift = 0; a.bOn = false; a.bFloor = 0; a.bud = 1;
+    a.side = c.th < 0 ? -1 : 1; a.off = c.th - aiPref(a, c.i); a.stuck = 0; a.lift = 0; a.bOn = false; a.bFloor = 0; a.bud = 1; a.rtK = -1; a.rtGo = false; a.rtBad = 0;
     a.item = null; a.kind = 0; a.hold = 0; a.wait = 0; a.fire = false; a.gA = 1e9; a.gB = -1e9; a.cA = a.cB = null; a.dN = a.dH = a.gH = 1e9; a.hitT = -99; a.aimT = 0; // aimT 0: every human starts the race inside the mercy window
   }
 });
@@ -180,11 +180,11 @@ function aiPlan(c, a, i) {
   let no = 0; a.gA = 1e9; a.gB = -1e9; a.cA = a.cB = null; a.dN = a.dH = a.gH = 1e9;
   for (let k = 0; k < cars.length; k++) {
     const o = cars[k]; if (o === c) continue;
-    const g = mod(o.s - c.s + half, len) - half, cv = c.vs - o.vs;
+    const g = mod(o.s - c.s + half, len) - half, cv = c.vs - o.vs, apart = o.br !== c.br; // a car on another route is a gap on the board, not something to drive round
     if (g > 0 && g < a.gA) { a.gA = g; a.cA = o; } else if (g <= 0 && g > a.gB) { a.gB = g; a.cB = o; }
     if (o.human && !o.finished && g <= 0 && -g < a.gH) a.gH = -g;
     if (!o.finished) { const d2 = c.pos.distanceToSquared(o.pos); if (!aiSpare(o, race.time, mercy)) { if (d2 < a.dN) a.dN = d2; } else if (o.human && d2 < a.dH) a.dH = d2; } // nearest car a blast would hurt, nearest human it must not
-    if (!o.on) continue;
+    if (!o.on || apart) continue;
     let md = 0, u = 0;
     if (Math.abs(g) < 5.5) { md = 2; u = 1; }
     else if (g > 0) { const gH = Math.min(90, 14 + Math.max(cv, 0) * 2.2); if (g < gH) { md = 1; u = clamp(1 - (g - 8) / (gH - 8), .1, 1); } }
@@ -209,7 +209,7 @@ function aiPlan(c, a, i) {
   if (pk && !c.item && !c.finished) {
     let best = p.pick;
     for (let k = 0; k < pk.length; k++) {
-      const q = pk[k]; if (!q || q.on === false) continue; const qt = +q.th; if (qt !== qt || (!free && Math.abs(qt) > L)) continue;
+      const q = pk[k]; if (!q || q.on === false || q.br) continue; /* q.br: inside an alternate route, not on this surface */ const qt = +q.th; if (qt !== qt || (!free && Math.abs(qt) > L)) continue;
       const g = mod(q.s - c.s + half, len) - half; if (!(g >= 6 && g <= 12 + v * 1.3) || Math.abs(aiDel(qt, th, free)) * R > g * .22 + 2) continue;
       const d = Math.abs(aiDel(qt, pref, free)) * R; if (d < best) { best = d; aiCand[m] = qt; pkK = m; }
     }
@@ -285,6 +285,39 @@ function aiPlan(c, a, i) {
   }
 }
 
+/* ---- alternate routes (track.spurs) ----
+   Approaching a fork each driver decides once: take it or not. Odds rise with difficulty and with the driver's nerve, never below the speed
+   the route needs, and never again this race on a route that already threw the car back. A driver who takes it lines up on the mouth;
+   one who does not keeps the mouth and its rim clear. On the spur a small driver of its own holds the middle and goes round baffles. */
+const AI_RT = [.12, .3, .5], AI_SEE = [45, 80, 130]; // chance of taking a route, and how far ahead a baffle is seen, per difficulty
+function aiRoute(c, a, tT, R) {
+  const sps = track.spurs, len = track.len, lv = SD.cfg.difficulty === 0 ? 0 : SD.cfg.difficulty === 2 ? 2 : 1;
+  for (let k = 0; k < sps.length; k++) {
+    const sp = sps[k], g = mod(sp.a - c.s + len / 2, len) - len / 2; if (g < -4 || g > 230) { if (a.rtK === k && g < -4) a.rtK = -1; continue; }
+    if (a.rtK !== k) { a.rtK = k; a.rtGo = !c.finished && !(a.rtBad >> k & 1) && c.vs >= sp.need && Math.abs(c.th - sp.tha) * R < g * .14 + 2 && Math.random() < clamp(AI_RT[lv] * (.6 + .8 * a.p.aggr), 0, .8); } // not when slow, not when it is too far across to line up
+    if (a.rtGo) return g < 170 ? sp.tha : tT; // line up on the middle of the mouth
+    const edge = sp.ma + 3.2 / R, d = tT - sp.tha; return g < 120 && Math.abs(d) < edge ? sp.tha + (sp.tha > 0 ? -edge : edge) : tT; // pass on the main side of the rim
+  }
+  return tT;
+}
+SD.on('routeFail', (c, sp) => { if (c.ai) c.ai.rtBad |= 1 << sp.k; }); // thrown back to the fork: not that one again this race
+function aiSpur(c, a, dt) {
+  const sp = track.spurs[c.br - 1], inp = c.input, p = a.p, i = c.bi, v = Math.abs(c.vF), th = c.th, lv = SD.cfg.difficulty === 0 ? 0 : SD.cfg.difficulty === 2 ? 2 : 1;
+  const Ld = clamp(v * .45, 14, 55), iL = Math.min(sp.n, i + Math.round(Ld / sp.ds)), iS = Math.min(sp.n, i + Math.round(v * .09 / sp.ds)), R = sp.R[i], A = Math.min(sp.A[i], sp.A[iL]), free = A >= PI - .02;
+  let tT = 0, near = 1e9;
+  for (let k = 0; k < sp.blocks.length; k++) { const b = sp.blocks[k], g = b.u - c.bu; if (g < -2 || g > AI_SEE[lv] || g > near) continue; near = g; // a baffle in sight: round the nearer edge of it
+    tT = b.th + ((free ? aiWrap(th - b.th) : th - b.th) >= 0 ? 1 : -1) * (b.w + 3.5 / R); }
+  for (let k = 0; k < sp.pads.length; k++) { const b = sp.pads[k], g = b.u - c.bu; if (g > -4 && g < 90 && g < near) { near = g; tT = b.th; } } // or a speed pad, if that comes first
+  const bait = sp.def.bait; if (bait && !(c.item && c.item2) && bait[0] - c.bu > -4 && bait[0] - c.bu < Math.min(90, near)) tT = bait[1]; // the pickup inside, when there is a free slot for it
+  let e = free ? aiWrap(tT - th) : clamp(tT, -(A - 2 / R), A - 2 / R) - th;
+  const pm = lerp(.42, .2, clamp(v / 100, 0, 1)) * (1 + .25 * p.aggr), pd = clamp(e * R / Ld, -pm, pm);
+  aiU.crossVectors(sp.T[iS], sp.N[iS]); const s1 = Math.sin(th), c1 = Math.cos(th), kL = sp.K[iS].dot(sp.N[iS]) * s1 + sp.K[iS].dot(aiU) * c1;
+  aiU.crossVectors(sp.T[i], sp.N[i]); const gL = 30 * (sp.N[i].y * s1 + aiU.y * c1), ff = gL / (7 * Math.max(v, 20));
+  const rate = lerp(2.1, 1.05, clamp(v / 100, 0, 1)) * clamp(c.vF / 8, -1, 1);
+  inp.steer = clamp((p.kp * (pd + ff - c.psi) + c.vs * kL * (1 - ASSIST)) / (rate < 0 ? Math.min(rate, -.3) : Math.max(rate, .3)), -1, 1);
+  inp.gas = 1; inp.brake = 0; inp.boost = sp.open && c.boost > .1 && v < sp.need + 25; // a jump wants all the speed there is
+}
+
 SD.aiDrive = (c, dt) => {
   const a = c.ai || aiInit(c), p = a.p, inp = c.input, race = SD.race;
   if (!aiTk || aiTk.src !== track) aiBuild(track);
@@ -299,12 +332,13 @@ SD.aiDrive = (c, dt) => {
   // recovery: wrong way, stuck or crawling for 2 s
   if (race.time > 1.5 && (c.vs < 8 || Math.abs(c.psi) > 1.7)) { if ((a.stuck += dt) > 2) { a.stuck = 0; SD.respawn(c); a.off = c.th - aiPref(a, c.i); a.bOn = false; return; } }
   else if (a.stuck > 0) a.stuck = Math.max(0, a.stuck - 2 * dt);
+  if (c.br) { aiSpur(c, a, dt); return; }
   if ((aiTick + c.id) % AI_PLAN === 0) aiPlan(c, a, i);
 
   // lane keeping: aim at the planned lane one look-ahead further on, inside the lips and inside the arc that still has support
   const sp = Math.abs(c.vF), th = c.th, R = track.R[i], Ld = clamp(sp * .45, 14, 55), iL = (i + Math.round(Ld / tk.ds)) % n;
   const L = Math.min(tk.lim[i], tk.lim[iL]), free = L >= PI, v2 = sp * sp, grip = Math.min(GRIP_K * v2, GRIP_MAX);
-  let tT = aiBand(aiBand(aiPref(a, iL) + a.off, iL), i), e;
+  let tT = aiBand(aiBand(aiPref(a, iL) + a.off, iL), i), e; if (track.spurs.length) tT = aiRoute(c, a, tT, R);
   if (!tk.jump[i] && !tk.jump[iL]) {
     tT = aiSafe(tT, tk.gn[iL] + v2 * tk.kn[iL], -(tk.gb[iL] + v2 * tk.kb[iL]), grip, p.margin);
     tT = aiSafe(tT, tk.gn[i] + v2 * tk.kn[i], -(tk.gb[i] + v2 * tk.kb[i]), grip, p.margin);
