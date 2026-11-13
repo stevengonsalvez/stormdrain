@@ -52,7 +52,14 @@ function dsPlan(tr, floor, opt) { // opt: show (place the showpiece), want (coun
   const okAt = i => A[i] < 1.75 && N[i].y > .9 && Math.abs(T[i].y) < .28;
   const gap = (a, b) => { const d = Math.abs(a - b); return Math.min(d, n - d); };
   // true if point p stays m clear of every part of the track except the stretch it stands beside (loops, crossovers)
-  const far = (i, p, m) => { for (let j = 0; j < n; j += 2) { if (gap(i, j) <= 40) continue; c.copy(P[j]).addScaledVector(N[j], R[j]); const lim = R[j] + m; if (c.distanceToSquared(p) < lim * lim) return false; } return true; };
+  const far = (i, p, m) => {
+    for (let j = 0; j < n; j += 2) {
+      if (gap(i, j) <= 40) continue;
+      if (A[j] > 2 || R[j] < 30) { c.copy(P[j]).addScaledVector(N[j], R[j]); const lim = R[j] + m; if (c.distanceToSquared(p) < lim * lim) return false; } // pipe or tight channel: keep clear of the whole tube
+      else for (let k = -2; k <= 2; k++) if (tr.surf(j, A[j] * k / 2, 0, c).distanceToSquared(p) < m * m) return false; // wide shallow channel (a runway): nothing like a tube, measure to the surface itself
+    }
+    return true;
+  };
   const sideClear = (i, sd) => {
     bx.crossVectors(T[i], N[i]); bx.y = 0; bx.normalize(); tr.surf(i, sd * Math.min(A[i], PI / 2), 0, q).addScaledVector(bx, sd * 14); const y0 = q.y;
     for (let dy = -60; dy <= 60; dy += 20) { q.y = Math.max(floor, y0 + dy); if (!far(i, q, 42)) return false; } return true; // room for the structure and for its fall
@@ -110,12 +117,12 @@ function dsBuild(tr) {
   const lmGeo = lm => { // where a landmark sits relative to the track: nearest sample, signed lateral offset, and whether it stands over the track itself
     const p = dsLmPos(lm); let i = 0;
     if (isFinite(lm.s)) i = mod(Math.round(lm.s / tr.ds), tr.n); else { let bd = 1e18; for (let j = 0; j < tr.n; j++) { const d = tr.P[j].distanceToSquared(p); if (d < bd) { bd = d; i = j; } } }
-    const bx = V().crossVectors(tr.T[i], tr.N[i]); bx.y = 0; bx.normalize(); const az = V().crossVectors(bx, dsUp), rel = p.clone().sub(tr.P[i]), lat = rel.dot(bx), A = tr.A[i];
+    const bx = V().crossVectors(tr.T[i], tr.N[i]); bx.y = 0; bx.normalize(); const az = V().crossVectors(bx, dsUp), rel = p.clone().sub(tr.P[i]), off = rel.dot(bx), A = tr.A[i];
     const lipLat = Math.abs(tr.surf(i, Math.min(A, PI / 2), 0, V()).sub(tr.P[i]).dot(bx));
-    return { p, i, bx, az, rel, lat, A, lipLat, side: lat < 0 ? -1 : 1, over: Math.abs(lat) < lipLat + 2 };
+    return { p, i, bx, az, rel, off, A, lipLat, side: off < 0 ? -1 : 1, over: Math.abs(off) < lipLat + 2 };
   };
   const siteAt = (lm, type, halfW) => { // frame for a landmark beside the track: base on the ground at lm.pos, local x = 0 at its channel-side edge
-    const g = lmGeo(lm), inner = Math.max(Math.abs(g.lat) - halfW, g.lipLat + 4); // never closer than 4 m to the lip
+    const g = lmGeo(lm), inner = Math.max(Math.abs(g.off) - halfW, g.lipLat + 4); // never closer than 4 m to the lip
     const X = g.bx.clone().multiplyScalar(g.side), Z = V().crossVectors(X, dsUp), O = tr.P[g.i].clone().addScaledVector(X, inner).addScaledVector(g.az, clamp(g.rel.dot(g.az), -30, 30)); O.y = g.p.y;
     const M = new T3.Matrix4().makeBasis(X, dsUp, Z); M.setPosition(O);
     mkS(type, g.i, g.side, M, Z, 3, g.p.y - .5); S.lm = true; S.cx = halfW; S.far = inner - g.lipLat; S.reach = inner; return S;
