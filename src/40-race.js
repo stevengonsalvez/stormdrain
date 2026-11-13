@@ -15,7 +15,7 @@ SD.setupRace = (humans, ai, demo) => {
     c.active = k < n; c.mesh.visible = c.fx.trail.visible = c.active; if (!c.active) return;
     const slot = k < humans ? n - humans + k : k - humans, back = 10 + slot * 7;
     c.human = k < humans; c.player = c.human ? k : -1; c.auto = false; c.name = c.human ? 'P' + (k + 1) : AI_NAMES[k - humans]; c.light = c.human ? playerLights[k] : null;
-    c.lane = (slot % 2 ? 1 : -1) * .24; place(c, track.len - back, demo ? 60 : 0, c.lane); c.total = demo ? 0 : -back;
+    c.lane = (slot % 2 ? 1 : -1) * Math.min(.24, 3.9 / track.R[0]); /* about 3.9 m off centre, also on wide flat sections */ place(c, track.len - back, demo ? 60 : 0, c.lane); c.total = demo ? 0 : -back;
     c.lap = demo ? 1 : 0; c.lapT = 0; c.last = 0; c.best = 0; c.place = slot + 1; c.finished = false; c.finishT = 0; c.item = null;
     c.boost = 1; c.surge = 0; c.drag = 0; c.power = c.human ? 1 : .93 + (7 - slot) * .012; c.steer = 0; Object.assign(c.input, { steer: 0, gas: 0, brake: 0, boost: false, fire: false });
     SD.cars.push(c);
