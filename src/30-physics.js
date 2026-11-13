@@ -1,14 +1,15 @@
 /* ================= physics =================
    Cars live in track space: s along the centreline, th around the cross-section, psi heading relative to the track.
    On the surface they are kinematic; when support goes negative they detach and fly as free bodies until they touch down. */
-const G = V(0, -30, 0), H = .78, STEP = 1 / 120, ASSIST = .5, GRIP_K = .019, GRIP_MAX = 45;
+const G = V(0, -30, 0), H = .78, STEP = 1 / 120, SLOW = .5, ASSIST = .5, GRIP_K = .019, GRIP_MAX = 45;
 const fr = { p: V(), t: V(), n: V(), b: V(), k: V(), R: 0, A: 0, i: 0 }, loc = {};
 const nrm = V(), lat = V(), fw = V(), up = V(), rt = V(), tA = V(), tB = V(), tC = V(), m4 = new T3.Matrix4(), q1 = new T3.Quaternion();
 function newCar(id) {
   return { id, name: 'CAR ' + (id + 1), human: false, player: -1, auto: false, active: false, input: { steer: 0, gas: 0, brake: 0, boost: false, fire: false },
     s: 0, th: 0, psi: 0, vs: 0, vl: 0, vF: 0, on: true, flip: false, air: 0, i: 0, pos: V(), vel: V(), n: V(0, 1, 0), t: V(1, 0, 0), lat: V(0, 0, 1), q: new T3.Quaternion(), w: V(),
     steer: 0, gas: 0, boost: 1, boosting: false, support: 30, power: 1, surge: 0, drag: 0, lane: 0,
-    total: 0, lap: 0, lapT: 0, last: 0, best: 0, place: 1, finished: false, finishT: 0, item: null, impact: 0, scrape: 0, tele: true };
+    total: 0, lap: 0, lapT: 0, last: 0, best: 0, place: 1, finished: false, finishT: 0, item: null, impact: 0, scrape: 0, tele: true,
+    slow: 0, pp: V(), sp: V(), rp: V(), pq: new T3.Quaternion(), sq: new T3.Quaternion(), bl: false }; // slow = seconds of slowed time left. The rest is render blending, see SD.blend
 }
 function pose(c, snap) { // world position, orientation and velocity from track-space state
   const f = track.at(c.s, fr), ct = Math.cos(c.th), st = Math.sin(c.th);
@@ -88,5 +89,15 @@ function collide() { // cars are 3.8 m spheres to each other
   }
 }
 // one fixed step of the whole simulation. Order: inputs (drive), cars, car contact, race rules, then everything else (step)
-SD.stepAll = dt => { SD.emit('drive', dt); for (const c of SD.cars) stepCar(c, dt); collide(); raceStep(dt); SD.emit('step', dt); };
+// Render blending: the frame loop calls SD.blend(a) after stepping, which leaves every car drawn between its last two fixed steps (a = the fraction
+// of a step still owed). Without it a display that is not a clean divisor of 120 Hz shows 0, 1 or 2 steps per frame and the whole world judders.
+// simPose puts the true pose back before anything simulates; a car that something else moved in the meantime is left where it was put.
+function simPose(c) { if (c.bl) { c.bl = false; if (c.pos.equals(c.rp)) { c.pos.copy(c.sp); c.q.copy(c.sq); } } }
+SD.blend = a => { for (const c of SD.cars) { simPose(c); c.sp.copy(c.pos); c.sq.copy(c.q); if (c.pp.distanceToSquared(c.sp) < 9) { c.pos.lerpVectors(c.pp, c.sp, a); c.q.copy(c.pq).slerp(c.sq, a); } c.rp.copy(c.pos); c.bl = true; } }; // 3 m in one step is a teleport: no blend
+SD.stepAll = dt => {
+  for (const c of SD.cars) { simPose(c); c.pp.copy(c.pos); c.pq.copy(c.q); }
+  SD.emit('drive', dt);
+  for (const c of SD.cars) { const k = c.slow > 0 ? SLOW : 1; stepCar(c, dt * k); c.lapT += dt * (1 - k); } // a slowed car lives in slow motion, its lap clock does not
+  collide(); raceStep(dt); SD.emit('step', dt);
+};
 SD.simulate = secs => { for (let i = 0; i < secs * 120; i++) SD.stepAll(STEP); }; // test hook

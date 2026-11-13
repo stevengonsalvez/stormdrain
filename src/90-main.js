@@ -45,7 +45,7 @@ function updateCam(v, dt) { // chase camera: up follows the surface under the ca
     v.fov += (62 + 20 * Math.min(1, sp01) + (bo ? 8 : 0) - v.fov) * Math.min(1, dt * 4); v.shake *= Math.exp(-6 * dt);
   }
   tB.copy(v.camF); if (v.orbit) tB.applyAxisAngle(v.camU, Math.sin(SD.time * .21) * 2.4);
-  const dist = 6.6 + sp01 * 2.2 + (bo ? 1 : 0), sh = reduced || SD.state === 'paused' ? 0 : v.shake * .5 + (bo ? .05 : 0) + sp01 * sp01 * .03;
+  const dist = 6.6 + sp01 * 2.2 + (bo ? 1 : 0), sh = reduced || SD.state === 'paused' ? 0 : v.shake * .5 + (bo ? .015 : 0) + sp01 * sp01 * .006; // hits shake hard, speed only hums
   cam.position.copy(c.pos).addScaledVector(tB, -dist).addScaledVector(v.camU, 2.7);
   cam.position.x += (Math.random() - .5) * sh; cam.position.y += (Math.random() - .5) * sh; cam.position.z += (Math.random() - .5) * sh;
   cam.up.copy(v.camU); cam.lookAt(look.copy(c.pos).addScaledVector(tB, 12).addScaledVector(v.camU, 1.2)); cam.fov = v.fov * (cam.aspect > 2.4 ? .74 : 1); cam.updateProjectionMatrix(); // letterbox views (2 players) would otherwise see a fisheye strip
@@ -72,7 +72,7 @@ function frame(now) {
   requestAnimationFrame(frame);
   const dt = Math.min(.05, (now - last) / 1000), live = SD.state === 'drive' || SD.state === 'results'; last = now; pollPads();
   if (SD.state !== 'paused') {
-    acc += dt; while (acc >= STEP) { SD.stepAll(STEP); acc -= STEP; }
+    acc += dt; while (acc >= STEP) { SD.stepAll(STEP); acc -= STEP; } SD.blend(acc / STEP);
     SD.time += dt;
     for (let i = 0; i < RN; i++) rainBase[i * 3 + 1] = mod(rainBase[i * 3 + 1] - 60 * dt, RB);
     if (!reduced && (flashT -= dt) < 0) { flashT = 5 + Math.random() * 11; flash = 1; } // lightning over the open channel
