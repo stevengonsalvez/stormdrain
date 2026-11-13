@@ -92,7 +92,7 @@ with sync_playwright() as p:
         # ram trigger, debris destroyed by explosion, sink timer, repeated races and track reload
         r2 = pg.evaluate('''() => { const SD = window.__sd, o = {}; SD.setupRace(1, 7); SD.simulate(4);
           const t = SD.targets.find(x => x.ds.weak && x.ds.side), S = t.ds, c = SD.cars[0]; c.human = false;
-          c.s = S.s - 60; c.th = S.weak.sg * (S.A - .02); c.vs = 70; c.vl = 0; c.psi = 0; c.on = true; c.lane = c.th; SD.simulate(1.2); o.rammed = !t.alive; c.lane = .24; c.th = 0;
+          c.s = S.s - 25; c.th = S.weak.sg * (S.A - .02); c.vs = 70; c.vl = 0; c.psi = 0; c.on = true; c.lane = S.weak.sg * (S.A + .3); SD.simulate(1.2); o.rammed = !t.alive; c.lane = .24; c.th = 0;
           SD.simulate(7); const n0 = window.__mine().length; o.debris = n0;
           for (const h of window.__mine().slice()) SD.emit('explosion', h.pos.clone(), 6, null); o.afterBoom = window.__mine().length;
           const t2 = SD.targets.find(x => x.alive && x.ds.side === 0) || SD.targets.find(x => x.alive); SD.dsCollapse(t2); SD.simulate(8); o.debris2 = window.__mine().length; SD.simulate(34); o.sunk = window.__mine().length;

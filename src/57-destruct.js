@@ -7,23 +7,27 @@
    and settles. Settled debris is published in SD.hazards, slows or launches cars, and sinks after about 25 s.
    Triggers: an 'explosion' event in reach, a fast car clipping the alarm-red brace at the channel lip, and the
    showpiece coming down on the final lap as the leader approaches. Structure-local axes: X away from the channel
-   (X across it for spans), Y up, Z along the track. Local y = 0 is the channel lip. */
+   (X across it for spans), Y up, Z along the track. Local y = 0 is the channel lip.
+   A track def may hand over `landmarks` [{kind, pos, s, h}]: those are rebuilt here as collapsible structures standing
+   on their own ground (control tower, airliner tail, hangar, or a plain tower for any other kind), and the procedural
+   ones only top the count up. In daylight (SD.env.rain === 0) lamps and windows drop below 1.0 and dust turns to sand. */
 const dsWATER = -70, dsGRAV = 30, dsNRUB = 150, dsNDUST = 260;
-const dsPAL = { conc: new T3.Color(2.0, 2.3, 2.4), pale: new T3.Color(2.7, 2.9, 2.95), dark: new T3.Color(.8, .95, 1.05), steel: new T3.Color(1.5, 1.8, 1.95), rust: new T3.Color(3.6, 1.5, .65), teal: new T3.Color(.6, 2.1, 2.2), haz: new T3.Color(4.2, 2.9, .5) };
+const dsPAL = { conc: new T3.Color(2.0, 2.3, 2.4), pale: new T3.Color(2.7, 2.9, 2.95), dark: new T3.Color(.8, .95, 1.05), steel: new T3.Color(1.5, 1.8, 1.95), rust: new T3.Color(3.6, 1.5, .65), teal: new T3.Color(.6, 2.1, 2.2), haz: new T3.Color(4.2, 2.9, .5), alu: new T3.Color(3.5, 3.65, 3.75), sand: new T3.Color(3.3, 2.85, 2.2) };
+const dsDAYGLASS = new T3.Color(.13, .2, .28), dsDAYPAINT = new T3.Color(.95, .2, .1); // daylight stand-ins for lamps: nothing but fire stays above 1.0
 const dsHOT = { so: new T3.Color(3.2, 1.5, .3), cy: new T3.Color(.3, 2.6, 2.8), al: new T3.Color(3.6, .55, .35), wh: new T3.Color(2.1, 2.5, 2.6) };
 const dsQI = new T3.Quaternion(), dsQa = new T3.Quaternion(), dsMa = new T3.Matrix4(), dsMb = new T3.Matrix4(), dsNone = new T3.Matrix4().makeScale(0, 0, 0);
 const dsA = V(), dsB = V(), dsE = V(), dsF = V(), dsUnit = V(1, 1, 1), dsUp = V(0, 1, 0), dsLoc = {}, dsCol = new T3.Color(), dsIvL = new Float32Array(40), dsIvH = new Float32Array(40);
 const dsLit = new T3.MeshStandardMaterial({ map: concrete, roughness: .6, metalness: .25 }), dsGlowMat = new T3.MeshBasicMaterial();
 const dsBoxG = new T3.BoxGeometry(1, 1, 1), dsCylG = new T3.CylinderGeometry(1, 1, 1, 14);
-let dsCur = null, dsSeed = 1, dsSfxT = 0, dsT = 0;
+let dsCur = null, dsSeed = 1, dsSfxT = 0, dsT = 0, dsDay = false;
 const dsRnd = () => (dsSeed = (dsSeed * 48271) % 2147483647) / 2147483647; // layout randomness, seeded per track so a track always builds the same
 
-// dust: one pool of big soft additive puffs (the shared spark pool is too fine to read at structure scale)
-const dsDP = new Float32Array(dsNDUST * 3), dsDC = new Float32Array(dsNDUST * 3), dsDV = new Float32Array(dsNDUST * 3), dsDB = new Float32Array(dsNDUST), dsDL = new Float32Array(dsNDUST), dsDM = new Float32Array(dsNDUST);
+// dust: one pool of big soft puffs (the shared spark pool is too fine to read at structure scale). Additive mist at night, alpha-blended sand by day.
+const dsDP = new Float32Array(dsNDUST * 3), dsDC = new Float32Array(dsNDUST * 4), dsDV = new Float32Array(dsNDUST * 3), dsDB = new Float32Array(dsNDUST), dsDL = new Float32Array(dsNDUST), dsDM = new Float32Array(dsNDUST);
 let dsDn = 0;
-const dsDustGeo = new T3.BufferGeometry(); dsDustGeo.setAttribute('position', new T3.BufferAttribute(dsDP, 3)); dsDustGeo.setAttribute('color', new T3.BufferAttribute(dsDC, 3));
+const dsDustGeo = new T3.BufferGeometry(); dsDustGeo.setAttribute('position', new T3.BufferAttribute(dsDP, 3)); dsDustGeo.setAttribute('color', new T3.BufferAttribute(dsDC, 4));
 const dsDust = new T3.Points(dsDustGeo, new T3.PointsMaterial({ size: 12, vertexColors: true, transparent: true, blending: T3.AdditiveBlending, depthWrite: false,
-  map: canvasTex(64, 64, c => { const gr = c.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, '#fff'); gr.addColorStop(.4, '#555'); gr.addColorStop(1, '#000'); c.fillStyle = gr; c.fillRect(0, 0, 64, 64); }) }));
+  map: canvasTex(64, 64, c => { const gr = c.createRadialGradient(32, 32, 0, 32, 32, 32); gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(.4, 'rgba(255,255,255,.33)'); gr.addColorStop(1, 'rgba(255,255,255,0)'); c.fillStyle = gr; c.fillRect(0, 0, 64, 64); }) }));
 dsDust.frustumCulled = false; scene.add(dsDust);
 function dsPuff(p, spread, vy, bright, life) {
   const i = dsDn, o = i * 3; dsDn = (dsDn + 1) % dsNDUST;
@@ -34,61 +38,64 @@ function dsSparks(p, count, spread, spd, lift, r, g, b) { for (let k = 0; k < co
 function dsShake(p, amt, range) { for (const v of SD.views) { const k = Math.min(1.2, amt) * clamp(1 - v.car.pos.distanceTo(p) / range, 0, 1); if (k > v.shake) v.shake = k; } }
 function dsSfx(name, gain, p) { if (name === 'debris') { if (dsSfxT > 0) return; dsSfxT = .09; } if (SD.sfx) SD.sfx(name, gain, p); }
 
+const dsLmPos = lm => { const a = lm.pos, g = (k, j) => +(a[k] !== undefined ? a[k] : a[j]); return V(g('x', 0), g('y', 1), g('z', 2)); }; // landmark pos as a Vector3, whatever shape it came in
 function dsMkBody(S, cx, cy, cz, hx, hy, hz) {
   return { S, c: V(cx, cy, cz), h: V(hx, hy, hz), rad: Math.hypot(hx, hy, hz), ext: clamp(Math.min(hx, hy, hz), .6, 3), hr: Math.max(hx, hy, hz) * .9, parts: [], fixed: false, keep: false, leg: 0, brk: .2,
     rest: V(), pos: V(), q: new T3.Quaternion(), vel: V(), w: V(), tp: V(), tq: new T3.Quaternion(), nrm: V(), st: 0, n: 0, t: 0, i: 0, s: 0, th: 0, hk: 1, life: 0, fl: 0, live: false, big: false, rub: false, hz: null };
 }
 
 /* ---------- placement: pick sites from the track data ---------- */
-function dsPlan(tr, water) {
-  const { n, P, T, N, R, A, K, ds } = tr, q = V(), c = V(), bx = V(), cand = [], picked = [];
+function dsPlan(tr, floor, opt) { // opt: show (place the showpiece), want (count, default 8 to 12), avoid (sample indices already taken)
+  const { n, P, T, N, R, A, K, ds } = tr, q = V(), c = V(), bx = V(), cand = [], picked = opt.avoid.map(i => ({ i, fake: true })), real = () => picked.reduce((a, p) => a + (p.fake ? 0 : 1), 0);
+  const clr = tr.clear || (tr.def && tr.def.clear); // [[s0, s1]] in metres: when the track lists them, only those stretches have empty margins
+  const inClear = i => { if (!Array.isArray(clr)) return true; const s = i * ds; for (const r of clr) { const a = r[0] + 18, b = r[1] - 18; if (a <= b ? s >= a && s <= b : s >= a || s <= b) return true; } return false; };
   const okAt = i => A[i] < 1.75 && N[i].y > .9 && Math.abs(T[i].y) < .28;
   const gap = (a, b) => { const d = Math.abs(a - b); return Math.min(d, n - d); };
   // true if point p stays m clear of every part of the track except the stretch it stands beside (loops, crossovers)
   const far = (i, p, m) => { for (let j = 0; j < n; j += 2) { if (gap(i, j) <= 40) continue; c.copy(P[j]).addScaledVector(N[j], R[j]); const lim = R[j] + m; if (c.distanceToSquared(p) < lim * lim) return false; } return true; };
   const sideClear = (i, sd) => {
     bx.crossVectors(T[i], N[i]); bx.y = 0; bx.normalize(); tr.surf(i, sd * Math.min(A[i], PI / 2), 0, q).addScaledVector(bx, sd * 14); const y0 = q.y;
-    for (let dy = -60; dy <= 60; dy += 20) { q.y = Math.max(water, y0 + dy); if (!far(i, q, 42)) return false; } return true; // room for the structure and for its fall
+    for (let dy = -60; dy <= 60; dy += 20) { q.y = Math.max(floor, y0 + dy); if (!far(i, q, 42)) return false; } return true; // room for the structure and for its fall
   };
   for (let i = 0; i < n; i += 4) {
-    if (i % 16 === 8 || Math.min(i, n - i) * ds < 70) continue; // lamp posts stand at 8 mod 16, and the grid stays clear
+    if (i % 16 === 8 || Math.min(i, n - i) * ds < 70 || !inClear(i)) continue; // lamp posts stand at 8 mod 16, and the grid stays clear
     let ok = true, km = 0, before = 0; for (let d = -8; d <= 8; d++) { const j = mod(i + d, n); if (!okAt(j)) ok = false; km = Math.max(km, K[j].length()); } if (!ok) continue;
     const sides = [-1, 1].filter(sd => sideClear(i, sd)); if (!sides.length) continue;
     for (let d = 1; d <= 130; d++) if (A[mod(i - d, n)] < 2.6) before++;
-    cand.push({ i, sides, before, A: A[i], type: null, portal: false, side: 0, span: A[i] < 1.4 && A[i] > .7 && N[i].y > .97 && Math.abs(T[i].y) < .12 && km < .006 && sides.length === 2 });
+    cand.push({ i, sides, before, A: A[i], type: null, portal: false, side: 0, span: A[i] < 1.4 && A[i] > .25 && N[i].y > .97 && Math.abs(T[i].y) < .12 && km < .006 && sides.length === 2 });
   }
-  if (!cand.length) return picked;
+  if (!cand.length) return [];
   // showpiece: the site with the longest open run-up, so it is seen from far off
   let show = null, best = -1e9; for (const cd of cand) { const sc = cd.before - (cd.A > 1.45 ? 200 : 0) - (Math.min(cd.i, n - cd.i) * ds < 160 ? 80 : 0); if (sc > best) { best = sc; show = cd; } }
-  show.type = 'tower'; picked.push(show);
+  if (opt.show) { show.type = 'tower'; picked.push(show); }
   // a sentinel at every pipe mouth
   for (let i = 0; i < n; i++) {
-    if ((A[i] < 2.6) === (A[(i + 1) % n] < 2.6)) continue; let bc = null, bd = 70;
+    if ((A[i] < 2.6) === (A[(i + 1) % n] < 2.6) || real() >= (opt.want === undefined ? 12 : opt.want)) continue; let bc = null, bd = 70;
     for (const cd of cand) { const d = gap(cd.i, i); if (d < bd && !picked.some(p => gap(p.i, cd.i) < 24)) { bd = d; bc = cd; } }
     if (bc) { bc.portal = true; picked.push(bc); }
   }
   // fill the rest of the lap, always taking the candidate farthest from everything already chosen
-  const want = clamp(picked.length + 6, 8, 12);
-  for (const minGap of [60, 36]) while (picked.length < (minGap > 40 ? want : 8)) { // spread out; pack tighter only if the track is short of open channel
+  const want = opt.want === undefined ? clamp(real() + 6, 8, 12) : opt.want;
+  for (const minGap of [60, 36]) while (real() < (minGap > 40 ? want : Math.min(want, 8))) { // spread out; pack tighter only if the track is short of open channel
     let bc = null, bd = 0; for (const cd of cand) { if (picked.includes(cd)) continue; let d = 1e9; for (const p of picked) d = Math.min(d, gap(p.i, cd.i)); if (d > bd) { bd = d; bc = cd; } }
     if (!bc || bd * ds < minGap) break; picked.push(bc);
   }
-  picked.sort((a, b) => a.i - b.i);
+  const out = picked.filter(p => !p.fake).sort((a, b) => a.i - b.i);
   // deal types from a balanced queue; spans only where the channel is level, straight and clear on both sides
   const queue = ['gantry', 'pump', 'pipes', 'tank', 'stack', 'gantry', 'tank', 'pipes', 'pump', 'stack', 'gantry', 'pump', 'pipes', 'tank', 'stack'], isSpan = t => t === 'gantry' || t === 'pipes'; let sd = 1;
-  for (const p of picked) {
+  for (const p of out) {
     if (p.type === 'tower') { let turn = 0; bx.crossVectors(T[p.i], N[p.i]); for (let d = 0; d < 60; d++) turn += K[mod(p.i + d, n)].dot(bx); p.side = p.sides.length === 2 ? (turn > 0 ? -1 : 1) : p.sides[0]; continue; }
     const k = queue.findIndex(t => p.span || !isSpan(t)); p.type = k < 0 ? 'pump' : queue.splice(k, 1)[0];
     if (!isSpan(p.type)) { sd = -sd; p.side = p.sides.length === 2 ? sd : p.sides[0]; }
   }
-  return picked;
+  return out;
 }
 
 /* ---------- construction ---------- */
 function dsBuild(tr) {
   dsSeed = 1 + Math.round(tr.len * 13) % 90001;
-  const water = tr.water === undefined ? dsWATER : tr.water, P = dsPAL, H = dsHOT;
-  const D = { structs: [], bodies: [], rub: [], rubNext: 0, live: [], haz: [], cnt: [0, 0, 0], pulse: [], mesh: [], group: new T3.Group(), targets: [], water, show: null, scripted: false, dirty: false };
+  const def = tr.def || {}, floor = isFinite(def.ground) ? def.ground : isFinite(tr.water) ? tr.water : dsWATER, P = dsPAL, H = dsHOT; // what the structures stand in: desert ground or flood water
+  const D = { structs: [], bodies: [], rub: [], rubNext: 0, live: [], haz: [], cnt: [0, 0, 0], pulse: [], mesh: [], group: new T3.Group(), targets: [], floor, show: null, scripted: false, dirty: false };
   const QX = new T3.Quaternion().setFromAxisAngle(V(0, 0, 1), -PI / 2), QZ = new T3.Quaternion().setFromAxisAngle(V(1, 0, 0), PI / 2);
   let S = null, cur = null;
   const site = (cd, gapOut, lean) => { // structure frame at track sample i: beside the channel (side +-1) or centred over it (side 0)
@@ -97,18 +104,36 @@ function dsBuild(tr) {
     const X = bx.clone().multiplyScalar(side < 0 ? -1 : 1), Z = V().crossVectors(X, dsUp), O = V();
     if (side) { O.copy(side > 0 ? wR : wL).addScaledVector(X, gapOut); O.y = (side > 0 ? lipR : lipL).y; } else { O.copy(wR).add(wL).multiplyScalar(.5); O.y = Math.max(lipR.y, lipL.y); }
     const M = new T3.Matrix4().makeBasis(X, dsUp, Z); if (lean) M.multiply(new T3.Matrix4().makeRotationZ(lean));
-    const q = new T3.Quaternion().setFromRotationMatrix(M); M.setPosition(O); const inv = M.clone().invert();
-    S = { type: cd.type, i, s: i * tr.ds, side, A, M, q, depth: (O.y - water + 2) / Math.cos(lean || 0) + (lean ? 3 : 0), half: Math.hypot(wR.x - wL.x, wR.z - wL.z) / 2, lips: { '1': lipR.clone().applyMatrix4(inv), '-1': lipL.clone().applyMatrix4(inv) },
-      bodies: [], st: 0, ang: 0, om: 0, k: 1, lean: .12 + (lean || 0), left: 0, kept: 0, bigs: 0, t: 0, rum: 0, arm: true, top: 40, cx: 0, legX: 0, legTop: 0, pivot: V(), axis: V(), zAxis: Z.clone(), weak: null, target: null, probes: [], show: false };
+    M.setPosition(O);
+    mkS(cd.type, i, side, M, Z, Math.max(3, (O.y - floor + 2) / Math.cos(lean || 0) + (lean ? 3 : 0)), floor); S.lean += lean || 0; S.half = Math.hypot(wR.x - wL.x, wR.z - wL.z) / 2; S.reach = gapOut + S.half; return S;
+  };
+  const lmGeo = lm => { // where a landmark sits relative to the track: nearest sample, signed lateral offset, and whether it stands over the track itself
+    const p = dsLmPos(lm); let i = 0;
+    if (isFinite(lm.s)) i = mod(Math.round(lm.s / tr.ds), tr.n); else { let bd = 1e18; for (let j = 0; j < tr.n; j++) { const d = tr.P[j].distanceToSquared(p); if (d < bd) { bd = d; i = j; } } }
+    const bx = V().crossVectors(tr.T[i], tr.N[i]); bx.y = 0; bx.normalize(); const az = V().crossVectors(bx, dsUp), rel = p.clone().sub(tr.P[i]), lat = rel.dot(bx), A = tr.A[i];
+    const lipLat = Math.abs(tr.surf(i, Math.min(A, PI / 2), 0, V()).sub(tr.P[i]).dot(bx));
+    return { p, i, bx, az, rel, lat, A, lipLat, side: lat < 0 ? -1 : 1, over: Math.abs(lat) < lipLat + 2 };
+  };
+  const siteAt = (lm, type, halfW) => { // frame for a landmark beside the track: base on the ground at lm.pos, local x = 0 at its channel-side edge
+    const g = lmGeo(lm), inner = Math.max(Math.abs(g.lat) - halfW, g.lipLat + 4); // never closer than 4 m to the lip
+    const X = g.bx.clone().multiplyScalar(g.side), Z = V().crossVectors(X, dsUp), O = tr.P[g.i].clone().addScaledVector(X, inner).addScaledVector(g.az, clamp(g.rel.dot(g.az), -30, 30)); O.y = g.p.y;
+    const M = new T3.Matrix4().makeBasis(X, dsUp, Z); M.setPosition(O);
+    mkS(type, g.i, g.side, M, Z, 3, g.p.y - .5); S.lm = true; S.cx = halfW; S.far = inner - g.lipLat; S.reach = inner; return S;
+  };
+  const mkS = (type, i, side, M, Z, depth, flr) => { // the structure record. M must already carry its position.
+    const A = tr.A[i], q = new T3.Quaternion().setFromRotationMatrix(M), inv = M.clone().invert();
+    S = { type, i, s: i * tr.ds, side, A, M, q, depth, half: 0, lips: { '1': tr.surf(i, A, 0, V()).applyMatrix4(inv), '-1': tr.surf(i, -A, 0, V()).applyMatrix4(inv) }, floor: flr, lm: false, ghost: false, far: 4, reach: 18, aim: 0, aimS: i * tr.ds, aimA: A,
+      bodies: [], st: 0, ang: 0, om: 0, k: 1, lean: .12, left: 0, kept: 0, bigs: 0, t: 0, rum: 0, arm: true, top: 40, cx: 0, legX: 0, legTop: 0, pivot: V(), axis: V(), zAxis: Z.clone(), weak: null, target: null, probes: [], show: false };
     D.structs.push(S); return S;
   };
   const body = (cx, cy, cz, hx, hy, hz, flag) => { cur = dsMkBody(S, cx, cy, cz, hx, hy, hz); cur.fixed = flag === 1; cur.keep = flag === 2; cur.i = S.i; S.bodies.push(cur); D.bodies.push(cur); return cur; };
-  const part = (kind, x, y, z, sx, sy, sz, col, q, k) => { const p = { kind, idx: D.cnt[kind]++, col, k: k || 1, lm: new T3.Matrix4().compose(V(x - cur.c.x, y - cur.c.y, z - cur.c.z), q || dsQI, V(sx, sy, sz)) }; cur.parts.push(p); return p; };
+  const part = (kind, x, y, z, sx, sy, sz, col, q, k) => { const p = { kind, idx: D.cnt[kind]++, col, k: k || 1, fire: false, lm: new T3.Matrix4().compose(V(x - cur.c.x, y - cur.c.y, z - cur.c.z), q || dsQI, V(sx, sy, sz)) }; cur.parts.push(p); return p; };
   const box = (x, y, z, sx, sy, sz, col) => part(0, x, y, z, sx, sy, sz, col);
   const cyl = (x, y, z, r, len, ax, col) => part(1, x, y, z, r, len, r, col, ax === 0 ? QX : ax === 2 ? QZ : dsQI); // ax: 0 along X, 1 upright, 2 along Z
   const glo = (x, y, z, sx, sy, sz, col, k) => part(2, x, y, z, sx, sy, sz, col, null, k);
+  const tilt = (x, y, z, sx, sy, sz, col, ang, ax) => part(0, x, y, z, sx, sy, sz, col, new T3.Quaternion().setFromAxisAngle(ax ? V(1, 0, 0) : V(0, 0, 1), ang)); // box rolled about local Z (or X): roof slopes, swept fins
   const beam = (x1, y1, z1, x2, y2, z2, t, col, kind) => { const d = V(x2 - x1, y2 - y1, z2 - z1), l = d.length(); return part(kind || 0, (x1 + x2) / 2, (y1 + y2) / 2, (z1 + z2) / 2, t, l, t, col, new T3.Quaternion().setFromUnitVectors(dsUp, d.divideScalar(l))); };
-  const pulse = (p, mode, ph) => { D.pulse.push({ p, S, mode, ph: ph || dsRnd() * 6 }); return p; };
+  const pulse = (p, mode, ph) => { D.pulse.push({ p, S, mode, ph: ph || dsRnd() * 6 }); p.fire = mode === 3; return p; }; // mode 1 brace flash, 2 beacon blink, 3 flame
   const brace = (x, y, z, sg) => { // the marked weak support: alarm-red strut from the structure down to the channel lip
     const l = S.lips[sg], y2 = l.y + .5; body((x + l.x) / 2, (y + y2) / 2, (z + l.z) / 2, 1.2, Math.max(1.2, Math.abs(y - y2) / 2), 1.2); cur.brk = 0;
     beam(x, y, z, l.x, y2, l.z, .8, P.dark);
@@ -120,6 +145,10 @@ function dsBuild(tr) {
     const w = (x, y, z) => V(x, y, z).applyMatrix4(S.M); S.top = top; S.k = clamp(45 / top, .7, 1.5);
     S.target = { pos: w(tx, ty, tz), alive: true, r: 12, kind: S.type, ds: S }; D.targets.push(S.target);
     S.probes.push(S.target.pos, w(S.cx, top * .5, 0), w(S.cx, 3, 0)); if (S.weak) S.probes.push(S.weak.pos);
+    if (S.far < 90) S.probes.push(tr.P[S.i].clone().addScaledVector(tr.N[S.i], 3), S.lips['1'].clone().applyMatrix4(S.M), S.lips['-1'].clone().applyMatrix4(S.M)); // a blast on the track beside it counts
+    if (S.side && S.reach < 80) { // too far back or too low to simply topple into the channel: a share of its pieces is hurled at it instead
+      const short = (S.reach - .42 * top) / Math.sqrt(2 * (top + 8) / dsGRAV), need = Math.max(short > 5 ? short / 15 : 0, S.lips[S.side].y > .3 * top ? 1 : 0); S.aim = need > 0 ? clamp(.35 + .4 * need, 0, .8) : 0;
+    }
     for (const b of S.bodies) { b.rest.copy(b.c).applyMatrix4(S.M); if (S.side && !b.fixed && b.brk) b.brk = clamp(lerp(.46, .12, b.c.y / top) + (dsRnd() - .5) * .16, .03, .55); }
   };
   const win = () => { const r = dsRnd(); return r < .68 ? H.so : r < .86 ? H.cy : H.wh; };
@@ -237,8 +266,105 @@ function dsBuild(tr) {
       body(4, ty + 9, 5, .6, 5.4, .6); box(4, ty + 9, 5, .6, 10.8, .6, P.steel); box(4, ty + 11, 5, 3, .3, .3, P.steel); pulse(glo(4, ty + 14.8, 5, 1.5, 1.5, 1.5, H.al), 2);
       brace(1, 10, 0, S.side); done(ty + 15, 0, 9, 0); S.target.r = 20;
     },
+    ctower(lm) { // landmark: airfield control tower, slim shaft with a flared glass cab, radar bar and mast
+      const h = clamp(+lm.h || 44, 24, 90), W = 6.4, cx = 5.2, cabY = h - 15; siteAt(lm, 'ctower', cx); const tiers = Math.max(2, Math.round((cabY - 5.2) / 6)), th = (cabY - 5.2) / tiers;
+      body(cx, -1.5, 0, 7, 1.5, 7, 1); box(cx + 1, -1.5, 0, 14, 3, 13, P.conc);
+      body(cx + 1.2, 2.6, 0, 6.3, 2.6, 6); box(cx + 1.2, 2.6, 0, 12.6, 5.2, 12, P.sand); box(cx + 1.2, 5.4, 0, 13.2, .5, 12.6, P.dark); glo(cx - 5.2, 3, 0, .25, 1.3, 8, H.so, .5);
+      for (let k = 0; k < tiers; k++) {
+        const y = 5.2 + (k + .5) * th; body(cx, y, 0, W / 2, th / 2, W / 2); box(cx, y, 0, W, th, W, k === tiers - 1 ? P.rust : k % 2 ? P.pale : P.sand); box(cx, y - th / 2 + .25, 0, W + .5, .5, W + .5, P.dark); glo(cx - W / 2 - .08, y, 0, .2, th * .5, 1.1, H.cy, .5);
+      }
+      for (const ix of [-1, 1]) for (const iz of [-1, 1]) {
+        const x = cx + ix * 3.3, z = iz * 3.3; body(x, cabY + 3.4, z, 3.3, 3.4, 3.3); box(x, cabY + .4, z, 7.4, .8, 7.4, P.dark); box(x, cabY + 3.2, z, 5.6, 4.8, 5.6, P.steel); box(x, cabY + 6.2, z, 6.9, .8, 6.9, P.pale);
+        glo(cx + ix * 6.15, cabY + 3.5, z, .25, 2.6, 5.4, H.cy, .8); glo(x, cabY + 3.5, iz * 6.15, 5.4, 2.6, .25, H.cy, .8);
+      }
+      body(cx, cabY + 8, 0, 2.4, 1.4, 2.4); box(cx - 1.2, cabY + 7.6, 1, 2.4, 2, 2.4, P.steel); box(cx + 1.2, cabY + 8.6, -1, 4, .5, 1.4, P.pale); box(cx + 1.2, cabY + 7.5, -1, .4, 1.8, .4, P.steel);
+      const my = cabY + 6.6, ml = Math.max(4, h - my); body(cx + 1.5, my + ml / 2, 1.5, .5, ml / 2, .5); box(cx + 1.5, my + ml / 2, 1.5, .5, ml, .5, P.steel); pulse(glo(cx + 1.5, my + ml + .6, 1.5, 1.3, 1.3, 1.3, H.al), 2);
+      if (S.far < 14) brace(cx - W / 2, 9, 0, S.side); done(my + ml + 1, cx - W / 2, 8, 0);
+    },
+    tailfin(lm) { // landmark: scrapped airliner. Rear fuselage on the ground, swept fin standing broadside to the approach, tailplanes.
+      const h = clamp(+lm.h || 20, 12, 40), k = h / 20, cx = 10.5 * k; siteAt(lm, 'tailfin', cx); const fr = 2.9 * k, fy = fr * .9, liv = [P.rust, P.teal, P.haz][dsRnd() * 3 | 0];
+      body(cx, -1, 0, cx + 1, 1, 6 * k, 1); box(cx, -1.2, 0, 21 * k + 2, 2, 9 * k, P.sand);
+      body(8 * k, fy, 0, 6 * k, fr, fr, 2); cyl(8 * k, fy, 0, fr, 12 * k, 0, P.alu); cyl(2.1 * k, fy, 0, fr * .93, .4, 0, P.dark); for (const sz of [-1, 1]) box(8 * k, fy + .3 * k, sz * fr * .96, 11 * k, .5 * k, .3, liv);
+      body(17.5 * k, fy + .5 * k, 0, 3.5 * k, fr * .7, fr * .7, 2); cyl(17.5 * k, fy + .5 * k, 0, fr * .68, 7 * k, 0, P.alu); cyl(21.2 * k, fy + .6 * k, 0, fr * .34, 1.2 * k, 0, P.dark);
+      const n = 5, y0 = fy + fr * .8, sh = (h - y0) / n, sw = Math.atan2(6.3 * k, h - y0);
+      for (let j = 0; j < n; j++) {
+        const f = (j + .5) / n, ch = lerp(10, 4.4, f) * k, x = lerp(11.5, 17.8, f) * k, y = y0 + (j + .5) * sh; body(x, y, 0, ch / 2, sh / 2, .6 * k, 2);
+        tilt(x, y, 0, ch * Math.cos(sw), sh / Math.cos(sw) + .05, 1.1 * k, j >= n - 2 ? liv : P.alu, -sw); tilt(x + ch * .34, y, 0, .25, sh / Math.cos(sw), 1.16 * k, P.dark, -sw);
+        if (j === n - 1) pulse(glo(x + .5 * k, h + .4, 0, .8, .8, .8, H.al), 2);
+      }
+      for (const sz of [-1, 1]) { const z = sz * (fr * .6 + 4.2 * k); body(16.5 * k, fy + fr * .5, z, 2.6 * k, .4 * k, 4.2 * k, 2); box(16.5 * k, fy + fr * .5, z, 5.2 * k, .5 * k, 8.4 * k, P.alu); box(17 * k, fy + fr * .5, z + sz * 3.7 * k, 4 * k, .56 * k, k, liv); }
+      if (S.far < 14) brace(2.2 * k, fy, 0, S.side); done(h + 1, 2 * k, fy + 2, 0);
+    },
+    hangar(lm) { // landmark: steel-framed hangar, pitched roof, tall door panels facing the track
+      const h = clamp(+lm.h || 16, 9, 30), Dp = h * 1.7, Ln = h * 2.2, cx = Dp / 2; siteAt(lm, 'hangar', cx); const bays = 4, bl = Ln / bays, eave = h * .62, ra = Math.atan2(h - eave, cx), rl = cx / Math.cos(ra) + .4;
+      body(cx, -1, 0, cx + .5, 1, Ln / 2 + .5, 1); box(cx, -1, 0, Dp + 1, 2, Ln + 1, P.conc);
+      for (let j = 0; j < bays; j++) for (const ix of [0, 1]) {
+        const z = -Ln / 2 + (j + .5) * bl, sgx = ix ? -1 : 1, x0 = ix ? Dp : 0, xm = cx - sgx * cx / 2; body(xm, h / 2, z, cx / 2, h / 2, bl / 2);
+        if (ix) box(Dp - .25, eave / 2, z, .5, eave, bl, P.rust); else { box(.25, eave * .52, z, .5, eave * .9, bl * .84, j % 2 ? P.pale : P.sand); box(.25, eave - .4, z, .7, .8, bl, P.dark); }
+        tilt(xm, (eave + h) / 2, z, rl, .45, bl, j % 2 ? P.pale : P.alu, sgx * ra);
+        box(x0 + sgx * .7, eave / 2, z - bl / 2 + .35, .8, eave, .7, P.steel); beam(x0 + sgx * .7, eave, z - bl / 2 + .35, cx, h - .4, z - bl / 2 + .35, .6, P.steel); glo(xm, eave - 1.2, z, 1.8, .3, 1.8, H.so, .7);
+      }
+      for (const sz of [-1, 1]) for (const ix of [0, 1]) { const xm = cx + (ix ? 1 : -1) * cx / 2; body(xm, h * .4, sz * Ln / 2, cx / 2, h * .4, .5); box(xm, eave / 2, sz * Ln / 2, cx, eave, .5, P.rust); box(cx + (ix ? 1 : -1) * cx * .3, eave + (h - eave) * .3, sz * Ln / 2, cx * .6, (h - eave) * .6, .5, P.rust); }
+      body(cx, h + 2.2, 0, .5, 2.4, .5); box(cx, h + 2, 0, .4, 4.4, .4, P.steel); pulse(glo(cx, h + 4.6, 0, 1.1, 1.1, 1.1, H.al), 2);
+      if (S.far < 14) brace(.3, eave * .5, 0, S.side); done(h + 5, 0, eave * .6, 0);
+    },
+    wtower(lm) { // landmark: water tower, a banded tank on four braced legs
+      const h = clamp(+lm.h || 50, 24, 80), cx = 8; siteAt(lm, 'wtower', cx); const tankH = Math.min(15, h * .3), legTop = h - tankH - 3, tiers = Math.max(2, Math.round(legTop / 10)), th = legTop / tiers;
+      body(cx, -1.5, 0, 7.5, 1.5, 7.5, 1); for (const ix of [-1, 1]) for (const iz of [-1, 1]) box(cx + ix * 5.5, -1.5, iz * 5.5, 2.6, 3, 2.6, P.conc);
+      for (let t = 0; t < tiers; t++) for (const iz of [-1, 1]) {
+        const y = (t + .5) * th, z = iz * 5.5; body(cx, y, z, 6.2, th / 2, .9); for (const ix of [-1, 1]) box(cx + ix * 5.5, y, z, 1, th, 1, P.steel);
+        beam(cx - 5.5, y - th / 2 + .3, z, cx + 5.5, y + th / 2 - .3, z, .5, P.steel); beam(cx + 5.5, y - th / 2 + .3, z, cx - 5.5, y + th / 2 - .3, z, .5, P.steel); box(cx, y + th / 2 - .3, z, 12, .6, .8, P.dark);
+        if (iz > 0) cyl(cx, y, 0, .9, th, 1, P.rust);
+      }
+      body(cx, legTop + .5, 0, 7.8, .5, 7.8); cyl(cx, legTop + .5, 0, 8.2, 1, 1, P.dark);
+      for (let d = 0; d < 2; d++) { const y = legTop + 1 + (d + .5) * tankH / 2; body(cx, y, 0, 7.6, tankH / 4, 7.6); cyl(cx, y, 0, 7.6, tankH / 2, 1, d ? P.pale : P.sand); cyl(cx, y + tankH / 4 - .25, 0, 7.85, .5, 1, P.rust); glo(cx - 7.72, y, 0, .3, tankH * .4, 1.4, H.cy, .8); }
+      body(cx, h - .8, 0, 6, 1.4, 6); cyl(cx, h - 1.5, 0, 7.8, .7, 1, P.dark); cyl(cx, h - .5, 0, 4.5, 1.2, 1, P.rust); box(cx, h + 1.6, 0, .4, 3, .4, P.steel); pulse(glo(cx, h + 3.4, 0, 1.2, 1.2, 1.2, H.al), 2);
+      if (S.far < 14) brace(cx - 5.5, 8, -5.5, S.side); done(h + 4, cx - 7.6, legTop * .5, 0);
+    },
+    rooffin(lm) { // landmark: tail fin of a hull the track runs through. Only the fin is built, standing on the hull roof; it goes over the side.
+      const g = lmGeo(lm), i = g.i, topY = tr.P[i].y + tr.R[i] * (1 - Math.cos(Math.min(g.A, PI))) + .2, hh = clamp((+lm.h || 60) - (topY - g.p.y), 12, 60), k = hh / 17, liv = [P.rust, P.teal, P.haz][dsRnd() * 3 | 0];
+      const X = g.bx.clone(), Z = V().crossVectors(X, dsUp), O = tr.P[i].clone().addScaledVector(X, -1.2 * k); O.y = topY; const M = new T3.Matrix4().makeBasis(X, dsUp, Z); M.setPosition(O);
+      mkS('rooffin', i, 1, M, Z, 3, floor); S.lm = true; S.cx = 1.2 * k; S.far = 0; S.reach = 999; const n = 5, sh = hh / n, sw = Math.atan2(6.3 * k, hh);
+      body(1.2 * k, .6 * k, 2 * k, 1.2 * k, .7 * k, 8 * k); box(1.2 * k, .5 * k, 2 * k, 2 * k, 1.2 * k, 16 * k, P.alu); // dorsal fairing
+      for (let j = 0; j < n; j++) {
+        const f = (j + .5) / n, ch = lerp(10, 4.4, f) * k, z = lerp(0, 6.3, f) * k, y = (j + .5) * sh; body(1.2 * k, y, z, .6 * k, sh / 2, ch / 2, 2);
+        tilt(1.2 * k, y, z, 1.1 * k, sh / Math.cos(sw) + .05, ch * Math.cos(sw), j >= n - 2 ? liv : P.alu, sw, 1); if (j === n - 1) pulse(glo(1.2 * k, hh + .4, z + .5 * k, .9, .9, .9, H.al), 2);
+      }
+      done(hh + 1, 1.2 * k, hh * .3, 0);
+      for (let d = 0; d <= 36 && !S.aim; d++) for (const sg of [1, -1]) { const j = mod(i + sg * d, tr.n); if (tr.A[j] < 2.4) { S.aim = .7; S.aimS = j * tr.ds; S.aimA = tr.A[j]; break; } } // the nearest open stretch within 90 m takes the pieces
+    },
+    shed(lm) { // landmark: the hangar the track drives through. Portal frames straddle the channel; roof and cladding hang off them.
+      const g = lmGeo(lm); site({ i: g.i, side: 0, type: 'shed' }, 0); S.lm = true; S.floor = g.p.y - .5; S.lean = .2;
+      const lipH = Math.max(0, S.M.elements[13] - g.p.y), top = clamp((+lm.h || 30) - lipH, 16, 40), eave = Math.max(12, top * .6), X = S.legX = S.half + 6, bays = 4, bl = 9.5, Ln = bays * bl, ra = Math.atan2(top - eave, X), rl = X / Math.cos(ra) + .5, sgn = g.i % 32 ? 1 : -1; S.legTop = eave;
+      for (const sg of [-1, 1]) { body(sg * X, -lipH / 2 - .5, 0, 1, lipH / 2 + .5, Ln / 2 + 1, 1); for (let j = 0; j <= bays; j++) box(sg * X, -lipH / 2 - .5, -Ln / 2 + j * bl, 1.2, lipH + 1, 1.2, P.steel); box(sg * (X + .5), -lipH / 2 - .5, 0, .4, lipH + 1, Ln, P.rust); }
+      for (let j = 0; j < bays; j++) for (const sg of [-1, 1]) {
+        const z = -Ln / 2 + (j + .5) * bl, zc = z - bl / 2; body(sg * X, eave / 2, z, 1.2, eave / 2, bl / 2).leg = sg;
+        box(sg * X, eave / 2, zc, 1.2, eave, 1.2, P.steel); if (j === bays - 1) box(sg * X, eave / 2, z + bl / 2, 1.2, eave, 1.2, P.steel); box(sg * (X + .5), eave / 2, z, .4, eave, bl, j % 2 ? P.rust : P.sand); glo(sg * (X - .7), eave * .55, z, .2, 3, .6, H.so, .7);
+        body(sg * X / 2, (eave + top) / 2, z, X / 2, (top - eave) / 2 + 1, bl / 2); tilt(sg * X / 2, (eave + top) / 2 + .5, z, rl, .45, bl, j % 2 ? P.pale : P.alu, -sg * ra);
+        beam(sg * X, eave, zc, 0, top - .3, zc, .8, P.steel); if (j === bays - 1) beam(sg * X, eave, z + bl / 2, 0, top - .3, z + bl / 2, .8, P.steel); glo(sg * X * .45, eave + (top - eave) * .55 - 1, z, 2, .3, 2, H.so, .8);
+        if (!j && sg > 0) { box(0, top + 1.6, z, .4, 3, .4, P.steel); pulse(glo(0, top + 3.4, z, 1.2, 1.2, 1.2, H.al), 2); }
+      }
+      brace(sgn * (X - .9), 9, 0, sgn); done(top + 4, 0, eave, 0);
+    },
+    generic(lm) { // landmark of a kind this module does not know: a plain service tower of the stated height
+      const h = clamp(+lm.h || 36, 16, 90), W = 7, cx = 4.5, capY = h - 8; siteAt(lm, 'generic', cx); const tiers = Math.max(2, Math.round(capY / 6)), th = capY / tiers;
+      body(cx, -1.5, 0, 5, 1.5, 5, 1); box(cx, -1.5, 0, 10, 3, 10, P.conc);
+      for (let k = 0; k < tiers; k++) { const y = (k + .5) * th; body(cx, y, 0, W / 2, th / 2, W / 2); box(cx, y, 0, W, th, W, k % 2 ? P.conc : P.sand); box(cx, y - th / 2 + .3, 0, W + .6, .6, W + .6, P.dark); if (dsRnd() < .7) glo(cx - W / 2 - .1, y + .5, 0, .3, 1.1, W * .6, H.so, .6); }
+      for (const ix of [-1, 1]) for (const iz of [-1, 1]) { const x = cx + ix * 2.4, z = iz * 2.4; body(x, capY + 2.5, z, 2.4, 2.5, 2.4); box(x, capY + 2.5, z, 4.8, 5, 4.8, P.dark); glo(cx + ix * 4.85, capY + 3, z, .25, 1.2, 4, H.cy); glo(x, capY + 3, iz * 4.85, 4, 1.2, .25, H.cy); }
+      body(cx, capY + 6.5, 0, .4, 1.5, .4); box(cx, capY + 6.5, 0, .5, 3, .5, P.steel); pulse(glo(cx, capY + 8.4, 0, 1.2, 1.2, 1.2, H.al), 2);
+      if (S.far < 14) brace(cx - W / 2, 7, 0, S.side); done(h + 1, cx - W / 2, 7, 0);
+    },
   };
-  for (const cd of dsPlan(tr, water)) types[cd.type](cd);
+  // landmarks handed over by the track come first and the tallest becomes the showpiece; procedural structures then make the count up
+  const src = Array.isArray(tr.landmarks) ? tr.landmarks : def.landmarks, lms = Array.isArray(src) ? src.filter(l => l && l.pos && isFinite(dsLmPos(l).lengthSq())).slice(0, 16) : [];
+  const kinds = new Map([['tower', 'ctower'], ['tailfin', 'tailfin'], ['hangar', 'hangar'], ['watertower', 'wtower']]);
+  for (const lm of lms) {
+    const g = lmGeo(lm); let ty = kinds.get(lm.kind) || 'generic';
+    if (g.over && ty === 'tailfin' && g.A >= 2) ty = 'rooffin'; else if (g.over && ty === 'hangar' && g.A < 1.6 && tr.N[g.i].y > .95) ty = 'shed'; // standing on the track itself: fin on the hull roof, hangar astride the channel
+    types[ty](lm); S.ghost = def.dsGhost === true || lm.ghost === true; S.target.kind = lm.kind || 'tower'; }
+  if (lms.length) { let tall = D.structs[0]; for (const st of D.structs) if (st.top > tall.top) tall = st; tall.show = true; tall.target.r = 20; D.show = tall; }
+  const fill = !lms.length ? undefined : def.dsProcedural === false ? 0 : Math.max(0, 8 - lms.length);
+  if (fill !== 0) for (const cd of dsPlan(tr, floor, { show: !lms.length, want: fill, avoid: D.structs.map(st => st.i) })) types[cd.type](cd);
 
   // rubble pool: single lit boxes, sized and coloured when a body shatters
   S = null; for (let k = 0; k < dsNRUB; k++) { const b = dsMkBody(null, 0, 0, 0, 1, 1, 1); b.rub = true; b.st = 6; b.parts.push({ kind: 0, idx: D.cnt[0]++, col: new T3.Color(), k: 1, lm: new T3.Matrix4() }); D.rub.push(b); }
@@ -250,7 +376,10 @@ function dsBuild(tr) {
 /* ---------- instance writes ---------- */
 function dsWrite(D, b) { dsMa.compose(b.pos, b.q, dsUnit); for (const p of b.parts) { dsMb.multiplyMatrices(dsMa, p.lm); D.mesh[p.kind].setMatrixAt(p.idx, dsMb); } D.dirty = true; }
 function dsHide(D, b) { for (const p of b.parts) D.mesh[p.kind].setMatrixAt(p.idx, dsNone); D.dirty = true; }
-function dsGlow(D, b, lf) { for (const p of b.parts) if (p.kind === 2) D.mesh[2].setColorAt(p.idx, dsCol.copy(p.col).multiplyScalar(p.k * lf)); }
+function dsTint(p, lf) { // colour of a glow part at light factor lf: HDR lamp at night, glass or paint under the sun (fire always burns)
+  return dsDay && !p.fire ? dsCol.copy(p.col === dsHOT.al ? dsDAYPAINT : dsDAYGLASS).multiplyScalar(Math.min(1, .6 + .5 * p.k) * (.55 + .45 * Math.min(1, lf))) : dsCol.copy(p.col).multiplyScalar(p.k * lf);
+}
+function dsGlow(D, b, lf) { for (const p of b.parts) if (p.kind === 2) D.mesh[2].setColorAt(p.idx, dsTint(p, lf)); }
 function dsPose(b) { const S = b.S; dsQa.setFromAxisAngle(S.axis, S.ang); b.pos.copy(b.rest).sub(S.pivot).applyQuaternion(dsQa).add(S.pivot); b.q.copy(dsQa).multiply(S.q); }
 function dsUnhaz(D, b) {
   const H = SD.hazards, k = H.indexOf(b.hz), j = D.haz.indexOf(b);
@@ -259,7 +388,7 @@ function dsUnhaz(D, b) {
 function dsGone(D, b) { dsUnhaz(D, b); b.st = 6; dsHide(D, b); }
 function dsRestore(D, S) { // put one structure back together
   S.st = 0; S.ang = S.om = S.t = 0; S.left = S.kept = S.bigs = 0; S.arm = true; S.target.alive = true;
-  for (const b of S.bodies) { if (b.hz) dsUnhaz(D, b); b.st = 0; b.n = 0; b.fl = 0; b.pos.copy(b.rest); b.q.copy(S.q); dsWrite(D, b); dsGlow(D, b, 1); for (const p of b.parts) if (p.kind < 2) D.mesh[p.kind].setColorAt(p.idx, p.col); }
+  for (const b of S.bodies) { if (b.hz) dsUnhaz(D, b); b.st = 0; b.n = 0; b.fl = 0; b.pos.copy(b.rest); b.q.copy(S.q); if (S.ghost) dsHide(D, b); else dsWrite(D, b); dsGlow(D, b, 1); for (const p of b.parts) if (p.kind < 2) D.mesh[p.kind].setColorAt(p.idx, p.col); }
 }
 function dsReset(D) {
   for (const b of D.live) b.live = false; D.live.length = 0;
@@ -331,20 +460,29 @@ function dsStepBody(D, b, dt) { // returns true when the body is finished and le
   if (b.st === 1) { // still attached to the toppling structure
     if (S.st !== 1) return true; if (S.ang < b.brk) return false;
     dsPose(b); dsA.copy(b.pos).sub(S.pivot); b.vel.crossVectors(S.axis, dsA).multiplyScalar(S.om); rv(dsB, 3); b.vel.add(dsB).addScaledVector(S.zAxis, (Math.random() - .5) * (S.side ? 26 : 16)); rv(b.w, 1.8).addScaledVector(S.axis, S.om);
+    if (S.aim && Math.random() < S.aim) { // ballistic arc to a random spot on the channel beside the structure
+      track.toWorld(S.aimS + (Math.random() - .5) * 36, (Math.random() - .5) * 1.5 * Math.min(S.aimA, 1.2), 2, dsF).sub(b.pos); const tf = clamp(Math.hypot(dsF.x, dsF.z) / 26, .9, 2.2);
+      b.vel.set(dsF.x / tf, dsF.y / tf + .5 * dsGRAV * tf, dsF.z / tf);
+    }
     b.st = 2; b.t = 0; S.left--; dsSparks(b.pos, 5, b.rad * .6, 9, 2, .9, 2.2, 2.6); if (Math.random() < .5) dsPuff(b.pos, b.rad, 1, .07, 2.2);
     return false;
   }
   if (b.st === 2) {
     b.t += dt; b.vel.y -= dsGRAV * dt; b.pos.addScaledVector(b.vel, dt);
     const wl = b.w.length(); if (wl > 1e-3) { dsQa.setFromAxisAngle(dsA.copy(b.w).divideScalar(wl), wl * dt); b.q.premultiply(dsQa); }
-    if (b.pos.y < D.water + 1) { dsF.copy(b.pos); dsF.y = D.water + 1; dsSparks(dsF, 5 + b.rad * 3 | 0, b.rad, 12, 16 + b.rad * 2, .5, .8, .9); if (b.rad > 2) dsPuff(dsF, b.rad, 7, .09, 2.4); dsGone(D, b); return true; }
+
     if (b.t > 14) { dsGone(D, b); return true; }
     if (b.rad > 3 && !b.rub && Math.random() < dt * 5) dsPuff(b.pos, b.rad, 1, .07, 2.2); // dust trail
     if (b.rad > 1.6 && b.vel.y < -4) for (const c of SD.cars) { // falling masonry swats cars
       const rr = Math.min(b.rad, 4) + 1.5; if (!(c.dsCool > 0) && c.pos.distanceToSquared(b.pos) < rr * rr) { c.dsCool = 1.2; c.drag = Math.max(c.drag, .5); SD.blast(c, dsA.copy(b.vel).multiplyScalar(.3).addScaledVector(c.n, 7), 5); dsSparks(c.pos, 20, 1, 16, 6, 3.2, 1.4, .3); for (const v of SD.views) if (v.car === c) v.shake = 1.2; dsSfx('debris', 1, c.pos); }
     }
-    const L = track.locate(b.pos, b.i, dsLoc), f = L.f, r = L.r, R = f.R; b.i = L.i;
-    if (Math.abs(L.th) > f.A + .05) return false;
+    const L = track.locate(b.pos, b.i, dsLoc), f = L.f, r = L.r, R = f.R, inCh = Math.abs(L.th) <= f.A + .05, flr = S ? S.floor : D.floor; b.i = L.i;
+    if (b.pos.y < flr + 1 && !(inCh && r < R + 2)) { // missed the channel: into the flood water with a splash, or into the ground in a burst of dust
+      dsF.copy(b.pos); dsF.y = flr + 1;
+      if (dsDay || (S && S.lm)) { for (let k = b.rad > 2 ? 3 : 1; k > 0; k--) dsPuff(dsF, b.rad + 2, 5, .11, 2.8); } else { dsSparks(dsF, 5 + b.rad * 3 | 0, b.rad, 12, 16 + b.rad * 2, .5, .8, .9); if (b.rad > 2) dsPuff(dsF, b.rad, 7, .09, 2.4); }
+      dsGone(D, b); return true;
+    }
+    if (!inCh) return false;
     dsE.copy(f.b).multiplyScalar(L.x / r).addScaledVector(f.n, -L.y / r); const vr = b.vel.dot(dsE);
     if (r > R + .15) { // outside the shell: only the curled-over wall near a pipe mouth can be hit from here
       if (r - b.ext > R || vr >= 0) return false; b.pos.addScaledVector(dsE, R + b.ext - r); b.vel.addScaledVector(dsE, -1.3 * vr).multiplyScalar(.85); if (!b.n) { b.n = 1; dsImpact(b, -vr); } return false;
@@ -396,10 +534,10 @@ function dsHazStep(D, dt) { // settled debris: lifetime and car contact
 function dsTriggers(D, dt) {
   const R = SD.race, len = track.len;
   for (const c of SD.cars) if (c.dsCool > 0) c.dsCool -= dt;
-  for (const S of D.structs) { // a fast car riding the lip takes out the marked brace
+  for (const S of D.structs) { // a fast car scraping along the lip (within 2 m) takes out the marked brace
     if (S.st || !S.weak) continue;
     for (const c of SD.cars) {
-      if (!c.on || Math.abs(c.vs) < 38 || c.th * S.weak.sg < S.A - 2.4 / track.R[S.i]) continue; const g = mod(S.s - c.s + len / 2, len) - len / 2; if (Math.abs(g) > 3.2) continue;
+      if (!c.on || Math.abs(c.vs) < 38 || c.th * S.weak.sg < S.A - 2 / track.R[S.i]) continue; const g = mod(S.s - c.s + len / 2, len) - len / 2; if (Math.abs(g) > 3.2) continue;
       c.vs *= .8; c.drag = Math.max(c.drag, .3); c.scrape = Math.max(c.scrape, 30); dsCollapse(S, null); break;
     }
   }
@@ -418,11 +556,14 @@ function dsTriggers(D, dt) {
 }
 
 /* ---------- wiring ---------- */
-SD.on('track', tr => { if (dsCur) scene.remove(dsCur.group); dsCur = tr.dsSet || (tr.dsSet = dsBuild(tr)); scene.add(dsCur.group); dsReset(dsCur); SD.targets = dsCur.targets; });
+SD.on('track', tr => {
+  dsDay = !!(SD.env && SD.env.rain === 0); dsDust.material.blending = dsDay ? T3.NormalBlending : T3.AdditiveBlending; dsDust.material.needsUpdate = true; dsDL.fill(0);
+  if (dsCur) scene.remove(dsCur.group); dsCur = tr.dsSet || (tr.dsSet = dsBuild(tr)); scene.add(dsCur.group); dsReset(dsCur); SD.targets = dsCur.targets;
+});
 SD.on('raceSetup', () => { if (dsCur) dsReset(dsCur); for (const c of SD.pool) c.dsCool = 0; });
 SD.on('explosion', (pos, radius) => {
   const D = dsCur; if (!D || !pos) return; const rad = radius || 12;
-  for (const S of D.structs) { if (S.st) continue; for (const p of S.probes) if (p.distanceTo(pos) < rad + 10) { dsCollapse(S, pos); break; } }
+  for (const S of D.structs) { if (S.st) continue; for (const p of S.probes) if (p.distanceTo(pos) < rad + 12) { dsCollapse(S, pos); break; } }
   for (let k = D.haz.length - 1; k >= 0; k--) { const b = D.haz[k]; if (b.pos.distanceTo(pos) > rad + b.hr) continue; dsSparks(b.pos, 16, b.rad * .5, 22, 8, 3.2, 1.4, .3); dsPuff(b.pos, b.rad, 5, .12, 2); dsGone(D, b); }
 });
 SD.on('step', dt => {
@@ -440,20 +581,20 @@ SD.on('step', dt => {
 SD.on('frame', dt => {
   const D = dsCur; if (!D) return; dsT += dt;
   for (const b of D.live) {
-    if (b.st === 6) continue; if (b.st === 1) dsPose(b); dsWrite(D, b);
+    if (b.st === 6) continue; if (b.st === 1) { if (b.S.ghost) continue; dsPose(b); } dsWrite(D, b);
     if (b.fl > 0) { b.fl -= dt; dsGlow(D, b, b.fl > 0 ? (Math.random() < .55 ? 1 : .08) : .04); }
   }
   for (const e of D.pulse) { // beacons blink, the weak brace flashes, flares flicker
     if (e.S.st) continue; const p = e.p, k = e.mode === 1 ? (Math.sin(dsT * 7 + e.ph) > 0 ? 1.15 : .3) : e.mode === 2 ? ((dsT * .9 + e.ph) % 1 < .45 ? 1 : .12) : .65 + Math.random() * .5;
-    D.mesh[2].setColorAt(p.idx, dsCol.copy(p.col).multiplyScalar(p.k * k));
+    D.mesh[2].setColorAt(p.idx, dsTint(p, k));
   }
   D.mesh[2].instanceColor.needsUpdate = true;
   if (D.dirty) { D.dirty = false; for (const m of D.mesh) m.instanceMatrix.needsUpdate = true; }
   for (let i = 0; i < dsNDUST; i++) { // dust: quick fade in, slow drift and fade out
-    const o = i * 3; if (dsDL[i] <= 0) { dsDC[o] = dsDC[o + 1] = dsDC[o + 2] = 0; continue; }
+    const o = i * 3, c = i * 4; if (dsDL[i] <= 0) { dsDC[c + 3] = 0; continue; }
     const u = Math.max(0, (dsDL[i] -= dt) / dsDM[i]), a = Math.min(1, (1 - u) * 7) * u * dsDB[i], dr = 1 - 1.2 * dt;
     dsDV[o] *= dr; dsDV[o + 1] *= dr; dsDV[o + 2] *= dr; dsDP[o] += dsDV[o] * dt; dsDP[o + 1] += dsDV[o + 1] * dt; dsDP[o + 2] += dsDV[o + 2] * dt;
-    dsDC[o] = .55 * a; dsDC[o + 1] = .66 * a; dsDC[o + 2] = .7 * a;
+    if (dsDay) { dsDC[c] = .96; dsDC[c + 1] = .85; dsDC[c + 2] = .66; dsDC[c + 3] = Math.min(.75, a * 4.5); } else { dsDC[c] = .55; dsDC[c + 1] = .66; dsDC[c + 2] = .7; dsDC[c + 3] = a; }
   }
   dsDustGeo.attributes.position.needsUpdate = true; dsDustGeo.attributes.color.needsUpdate = true;
 });
