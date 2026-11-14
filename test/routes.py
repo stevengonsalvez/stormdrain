@@ -31,7 +31,7 @@ SETUP = r'''() => { const SD = window.__sd, W = window, PI = Math.PI, wrap = a =
   // one scripted run. modes: one per car. Returns one row per car.
   W.__run = (ti, k, modes) => {
     const t = SD.cfg.track === ti ? SD.track : SD.loadTrack(ti), sp = t.spurs[k], len = t.len, f = t.mk(), sg = sp.tha < 0 ? -1 : 1, R0 = t.at(sp.a, f).R, v0 = Math.max(78, sp.need + 8);
-    SD.cfg.laps = 9; SD.setupRace(modes.length, 0); SD.simulate(4); W.__ev.route.length = W.__ev.fail.length = W.__ev.hit.length = 0;
+    SD.cfg.laps = 9; SD.setupRace(modes.length, 0); if (SD.traffic) { SD.traffic.set(0); SD.traffic.clear(); } /* the scripted runs time a bare road */ SD.simulate(4); W.__ev.route.length = W.__ev.fail.length = W.__ev.hit.length = 0;
     const s0 = sp.a - 160, endT = s0 + 160 + sp.span + 140, st = modes.map(() => ({ t: 0, forkT: null, mergeErr: null, lapBad: 0, tele: 0, air: 0, minV: 1e9, back: null, was: 0, far: 0 }));
     const aim = (c, mode) => { // the angle this car steers for
       if (c.br) { const q = t.spurs[c.br - 1]; let tgt = 0, best = 1e9;
@@ -62,7 +62,7 @@ SETUP = r'''() => { const SD = window.__sd, W = window, PI = Math.PI, wrap = a =
   W.__info = ti => { const t = SD.loadTrack(ti); return { name: t.def.name, len: t.len, spurs: t.spurs.map(sp => ({ name: sp.name, kind: sp.kind, a: sp.a, b: sp.b, L: +sp.L.toFixed(0), span: +sp.span.toFixed(0), need: sp.need, blocks: sp.blocks.length, pads: sp.pads.length, gaps: (sp.def.gaps || []).length, open: sp.open })) }; };
   // one AI race
   W.__race = (ti, d, seed, laps) => { let sd = seed * 7919 + 13; const rnd = Math.random; Math.random = () => (sd = (sd * 16807) % 2147483647) / 2147483647;
-    if (SD.cfg.track !== ti) SD.loadTrack(ti); SD.cfg.difficulty = d; SD.cfg.laps = laps; SD.setupRace(0, 8, false); W.__ev.route.length = W.__ev.fail.length = W.__ev.hit.length = 0;
+    if (SD.cfg.track !== ti) SD.loadTrack(ti); SD.cfg.difficulty = d; SD.cfg.laps = laps; if (SD.traffic && SD.track.def.traffic) SD.traffic.set(SD.track.def.traffic.n); SD.setupRace(0, 8, false); W.__ev.route.length = W.__ev.fail.length = W.__ev.hit.length = 0;
     const t = SD.track, ns = t.spurs.length, z = () => new Array(ns).fill(0), done = z(), inR = SD.cars.map(() => -1), rs = SD.cars.map(() => []); let nan = false, loop = 0, lapBad = 0, resets = 0;
     for (const c of SD.cars) c.tele = false;
     for (let k = 0; k < 120 * (70 * laps + 40); k++) { SD.stepAll(1 / 120);
