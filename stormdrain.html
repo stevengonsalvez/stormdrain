@@ -287,7 +287,7 @@ body { background: var(--ink); color: var(--mist); overflow: hidden; font-family
     <div class="m-title">
       <div class="m-grid">
         <div class="m-head">
-          <div class="m-eyebrow"><b>BUILD 0.11</b><span id="m-info">Outfall 9</span></div>
+          <div class="m-eyebrow"><b>BUILD 0.12</b><span id="m-info">Outfall 9</span></div>
           <div class="m-hazard"></div>
           <h1 class="m-word">STORMDRAIN</h1>
           <p class="m-premise">The flood tunnels under the drowned city run dry for six hours a night. Hold your speed and the ceiling is road.</p>
@@ -1783,6 +1783,11 @@ function animCar(c, dt) {
    main-track metres, th is the angle on the spur's own cross-section. rk marks a route in progress (on the spur, or in the air beyond the
    end of an open one): a car lost while rk is set goes back to the fork with the total it had there, so a failed shortcut never gains ground. */
 const G = V(0, -30, 0), H = .78, STEP = 1 / 120, SLOW = .5, ASSIST = .5, GRIP_K = .019, GRIP_MAX = 45;
+// PACE: simulated seconds per real second. Tracks, jumps, pads and weapons were all tuned at 3 g and 330 km/h; running the whole simulation at .6
+// is the same world at 1.1 g and 200 km/h, with every jump still landing where it did. Speeds and accelerations in the code stay in simulated units:
+// multiply a speed by PACE (an acceleration by PACE squared) for what the driver sees. Clocks shown to the driver count real seconds.
+// Steering is grip limited: yaw rate is LAT / speed (never more than YAW), so the car turns in less the faster it goes and tight bends need the brake.
+const PACE = .6, LAT = 40, YAW = 1.6, steerRate = v => Math.min(YAW, LAT / Math.max(v, 1));
 const fr = { p: V(), t: V(), n: V(), b: V(), k: V(), R: 0, A: 0, i: 0 }, loc = {}, loc2 = {}, VOID = .01; // a sheet narrower than VOID is a gap: nothing to drive or land on
 const nrm = V(), lat = V(), fw = V(), up = V(), rt = V(), tA = V(), tB = V(), tC = V(), m4 = new T3.Matrix4(), q1 = new T3.Quaternion();
 function newCar(id) {
@@ -1832,8 +1837,8 @@ function stepCar(c, dt) {
     const sp = c.br ? spurs[c.br - 1] : null, f = (sp || track).at(sp ? c.bu : c.s, fr), ct = Math.cos(c.th), st = Math.sin(c.th);
     nrm.copy(f.n).multiplyScalar(ct).addScaledVector(f.b, -st); lat.copy(f.n).multiplyScalar(st).addScaledVector(f.b, ct);
     let cp = Math.cos(c.psi), sp2 = Math.sin(c.psi), vF = c.vs * cp + c.vl * sp2, vS = -c.vs * sp2 + c.vl * cp;
-    c.psi += c.steer * lerp(2.1, 1.05, clamp(Math.abs(vF) / 100, 0, 1)) * dt * clamp(vF / 8, -1, 1);
-    vF += (gas * 38 * c.power + (c.boosting ? 34 : 0) + (c.surge > 0 ? 40 : 0) - brake * (vF > 1 ? 70 : 22) - .0042 * vF * Math.abs(vF) * (c.drag > 0 ? 3.5 : 1) - .03 * vF) * dt;
+    c.psi += c.steer * steerRate(Math.abs(vF)) * dt * clamp(vF / 8, -1, 1);
+    vF += (gas * 38 * c.power + (c.boosting ? 18 : 0) + (c.surge > 0 ? 40 : 0) - brake * (vF > 1 ? 70 : 22) - .0042 * vF * Math.abs(vF) * (c.drag > 0 ? 3.5 : 1) - .03 * vF) * dt;
     if (lock) vF *= Math.exp(-8 * dt);
     if (vF < -25) vF = -25;
     c.vF = vF;
@@ -1896,7 +1901,7 @@ function stepCar(c, dt) {
 }
 // knock a car off the surface: impulse is a world-space velocity change, spin is tumble strength in rad/s. Weapons and wrecks call this.
 SD.blast = (c, impulse, spin) => { if (c.on) { c.on = false; c.air = 0; c.pos.addScaledVector(c.n, .3); } c.vel.add(impulse); rv(c.w, spin || 0); };
-SD.respawn = reset;
+SD.respawn = reset; SD.steerRate = steerRate;
 
 function shove(c, dir, ov, j) {
   if (c.on) { const ds = dir.dot(c.t), dl = dir.dot(c.lat), sp = c.br ? track.spurs[c.br - 1] : null; if (sp) c.bu = clamp(c.bu + ds * ov, 0, sp.L - .01); else c.s = mod(c.s + ds * ov, track.len); c.th += dl * ov / (sp ? sp.R[c.bi] : track.R[c.i]); c.vs += ds * j; c.vl += dl * j; }
@@ -1919,7 +1924,7 @@ SD.blend = a => { for (const c of SD.cars) { simPose(c); c.sp.copy(c.pos); c.sq.
 SD.stepAll = dt => {
   for (const c of SD.cars) { simPose(c); c.pp.copy(c.pos); c.pq.copy(c.q); }
   SD.emit('drive', dt);
-  for (const c of SD.cars) { const k = c.slow > 0 ? SLOW : 1; stepCar(c, dt * k); c.lapT += dt * (1 - k); } // a slowed car lives in slow motion, its lap clock does not
+  for (const c of SD.cars) { const k = c.slow > 0 ? SLOW : 1; stepCar(c, dt * k); c.lapT += dt / PACE - dt * k; } // a slowed car lives in slow motion, its lap clock does not. The clock counts real seconds
   collide(); raceStep(dt); SD.emit('step', dt);
 };
 SD.simulate = secs => { for (let i = 0; i < secs * 120; i++) SD.stepAll(STEP); }; // test hook
@@ -1951,7 +1956,7 @@ SD.setupRace = (humans, ai, demo) => {
 function raceStep(dt) {
   const R = SD.race; if (!R) return;
   if (R.phase === 'count') { R.t -= dt; if (R.t <= 0) { R.phase = 'go'; SD.locked = false; for (const c of SD.cars) c.lapT = 0; SD.emit('go'); } return; }
-  R.time += dt;
+  R.time += dt / PACE; // the race clock counts real seconds
   for (const c of SD.cars) {
     if (c.finished) continue; const lap = Math.floor(c.total / track.len) + 1; if (lap <= c.lap) continue;
     if (c.lap > 0) { c.last = c.lapT; if (!c.best || c.last < c.best) c.best = c.last; }
@@ -2019,7 +2024,7 @@ function aiBuild(tr) {
   // speed cap: enough steering authority left to hold a lane on the floor, and enough support left over crests
   const brake = () => { for (let k = 2 * n - 1; k >= 0; k--) { const i = k % n, j = (i + 1) % n; vcap[i] = Math.min(vcap[i], Math.sqrt(vcap[j] * vcap[j] + 2 * 36 * ds)); } };
   for (let i = 0; i < n; i++) {
-    let v = 150; for (; v > 24; v -= 2) if (v * Math.abs(kq[i]) * (1 - ASSIST) <= .8 * lerp(2.1, 1.05, Math.min(1, v / 100))) break;
+    let v = 150; for (; v > 24; v -= 2) if (v * Math.abs(kq[i]) * (1 - ASSIST) <= .8 * steerRate(v)) break;
     vcap[i] = v; crest[i] = kn[i] < 0 ? Math.min(150, Math.sqrt((Math.max(0, gn[i]) + GRIP_MAX - AI_SUP - 6) / -kn[i])) : 150;
   }
   // crests that would throw a car: stay glued (crest speed), unless a driverless test car launched from three lanes at every speed up to the
@@ -2276,7 +2281,7 @@ function aiSpur(c, a, dt) {
   const pm = lerp(.42, .2, clamp(v / 100, 0, 1)) * (1 + .25 * p.aggr), pd = clamp(e * R / Ld, -pm, pm);
   aiU.crossVectors(sp.T[iS], sp.N[iS]); const s1 = Math.sin(th), c1 = Math.cos(th), kL = sp.K[iS].dot(sp.N[iS]) * s1 + sp.K[iS].dot(aiU) * c1;
   aiU.crossVectors(sp.T[i], sp.N[i]); const gL = 30 * (sp.N[i].y * s1 + aiU.y * c1), ff = gL / (7 * Math.max(v, 20));
-  const rate = lerp(2.1, 1.05, clamp(v / 100, 0, 1)) * clamp(c.vF / 8, -1, 1);
+  const rate = steerRate(v) * clamp(c.vF / 8, -1, 1);
   inp.steer = clamp((p.kp * (pd + ff - c.psi) + c.vs * kL * (1 - ASSIST)) / (rate < 0 ? Math.min(rate, -.3) : Math.max(rate, .3)), -1, 1);
   inp.gas = 1; inp.brake = 0; inp.boost = sp.open && c.boost > .1 && v < sp.need + 25; // a jump wants all the speed there is
 }
@@ -2317,7 +2322,7 @@ SD.aiDrive = (c, dt) => {
   // The rate and the 7 /s side-slip decay mirror stepCar in 30-physics.js.
   const iS = (i + Math.round(sp * .09 / tk.ds)) % n, s1 = Math.sin(th), c1 = Math.cos(th);
   const kL = tk.kn[iS] * s1 + tk.kb[iS] * c1, gL = tk.gn[i] * s1 + tk.gb[i] * c1, ff = gL / (7 * Math.max(sp, 20));
-  const rate = lerp(2.1, 1.05, clamp(sp / 100, 0, 1)) * clamp(c.vF / 8, -1, 1);
+  const rate = steerRate(sp) * clamp(c.vF / 8, -1, 1);
   inp.steer = clamp((p.kp * (pd + ff - c.psi) + c.vs * kL * (1 - ASSIST)) / (rate < 0 ? Math.min(rate, -.3) : Math.max(rate, .3)), -1, 1);
 
   // speed
@@ -3835,7 +3840,7 @@ function updateHud(v, dt) {
   const N = SD.cars.length, cnt = R.phase === 'count';
   txt(el.pos, '' + c.place); txt(el.of, '/' + N); txt(el.lap, clamp(c.lap, 1, R.laps) + '/' + R.laps); txt(el.pn, c.name);
   txt(el.time, c.finished ? fmt(c.finishT) : uiFmt1(R.time)); uiCls(el.time, 'done', c.finished);
-  if ((h.spT -= dt) <= 0) { h.spT = .066; txt(el.kmh, '' + Math.round(c.vel.length() * 3.6 * (c.slow > 0 ? SLOW : 1))); }
+  if ((h.spT -= dt) <= 0) { h.spT = .066; txt(el.kmh, '' + Math.round(c.vel.length() * 3.6 * PACE * (c.slow > 0 ? SLOW : 1))); }
   const bo = Math.round(c.boost * 100); if (bo !== h.boost) { h.boost = bo; el.boost.style.transform = 'scaleX(' + bo / 100 + ')'; }
   uiCls(el.spd, 'boost', !!c.boosting); uiCls(el.spd, 'dry', bo < 12);
 
@@ -3843,9 +3848,9 @@ function updateHud(v, dt) {
   if (tag !== h.tag) { h.tag = tag; if (tag) el.tag.textContent = tag; el.tag.className = 'h-tag' + (tag ? ' on' : '') + (tag === 'Grip failing' ? ' warn' : ''); }
 
   if (c.vs < -5 && !cnt && !c.finished) h.wrong += dt; else h.wrong = 0;
-  const warn = c.warn > 0, slowed = c.slow > 0, al = warn ? (c.warn < 10 ? 'Incoming ' + c.warn.toFixed(1) : 'Incoming') : slowed ? 'Slowed ' + c.slow.toFixed(1) : h.wrong > 1 ? 'Wrong way' : ''; // warn = seconds to impact
+  const warn = c.warn > 0, slowed = c.slow > 0, al = warn ? (c.warn < 10 ? 'Incoming ' + (c.warn / PACE).toFixed(1) : 'Incoming') : slowed ? 'Slowed ' + (c.slow / PACE).toFixed(1) : h.wrong > 1 ? 'Wrong way' : ''; // warn = seconds to impact
   if (al !== h.alert) { h.alert = al; if (al) el.alert.textContent = al; el.alert.className = 'h-alert' + (al ? ' on' : ''); }
-  uiCls(h.root, 'slowed', slowed); const sm = c.slowing > 0; uiCls(h.root, 'slowmo', sm); uiCls(el.slowc, 'on', sm); if (sm) txt(el.slowt, c.slowing.toFixed(1));
+  uiCls(h.root, 'slowed', slowed); const sm = c.slowing > 0; uiCls(h.root, 'slowmo', sm); uiCls(el.slowc, 'on', sm); if (sm) txt(el.slowt, (c.slowing / PACE).toFixed(1));
   uiCls(h.root, 'warn', warn); const sh = c.shield > 0; uiCls(h.root, 'shielded', sh); uiCls(el.shield, 'on', sh); if (sh) txt(el.shieldt, c.shield < 100 ? '' + Math.ceil(c.shield) : ''); // shield = seconds left
 
   for (let k = 0; k < 2; k++) { // power slots: 1 is what the fire button uses, 2 waits behind it
@@ -4075,9 +4080,9 @@ function renderView(v, dt) { // scene to HDR target, bright pass, two blur round
 let last = performance.now(), acc = 0;
 function frame(now) {
   requestAnimationFrame(frame);
-  const dt = Math.min(.05, (now - last) / 1000), live = SD.state === 'drive' || SD.state === 'results'; last = now; pollPads();
+  const dt = Math.min(.05, (now - last) / 1000), sdt = dt * (SD.race && SD.race.phase === 'count' ? 1 : PACE), live = SD.state === 'drive' || SD.state === 'results'; last = now; pollPads();
   if (SD.state !== 'paused') {
-    acc += dt; while (acc >= STEP) { SD.stepAll(STEP); acc -= STEP; } SD.blend(acc / STEP);
+    acc += sdt; while (acc >= STEP) { SD.stepAll(STEP); acc -= STEP; } SD.blend(acc / STEP);
     SD.time += dt;
     for (let i = 0; i < RN; i++) rainBase[i * 3 + 1] = mod(rainBase[i * 3 + 1] - 60 * dt, RB);
     if (!reduced && (flashT -= dt) < 0) { flashT = 5 + Math.random() * 11; flash = 1; } // lightning over the open channel
@@ -4085,9 +4090,9 @@ function frame(now) {
     for (const c of SD.cars) {
       const hit = Math.max(c.impact * .03, c.scrape * .01);
       if (hit > 0) { burst(c, c.impact > 0 ? 28 : 12, c.impact > 0 ? 10 : 8, 3, 1.4, .3); for (const v of SD.views) if (v.car === c && !v.spectate) { v.shake = Math.min(1.2, v.shake + hit); if (live) SD.sfx('thump', hit * 1.6, c.pos); } c.impact = c.scrape = 0; }
-      animCar(c, dt);
+      animCar(c, sdt);
     }
-    updateParticles(dt); SD.emit('frame', dt);
+    updateParticles(sdt); SD.emit('frame', sdt); // the world (particles, debris, effects) runs at PACE, except through the countdown, which nothing moves in; camera, HUD and audio run in real time
   }
   updateAudio(live);
   for (const v of SD.views) { if (v.spectate && SD.race) v.car = SD.race.order[0]; renderView(v, dt); updateHud(v, dt); }
