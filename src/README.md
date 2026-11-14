@@ -7,6 +7,10 @@ so top-level names are shared between files. three.js r128 is the global `THREE`
 Test: `./build.sh && python3 test/smoke.py 2 <outdir>` (headless Chrome, prints race result JSON, writes
 `title.png` and `race.png` to outdir, exits 1 on page error or NaN). `window.__sd` is `SD` for console poking.
 `SD.simulate(seconds)` runs the fixed-step sim without rendering.
+Time and speed: the simulation runs at `PACE` (.6) simulated seconds per real second. Every speed, acceleration and duration in the code is in simulated units, as tuned (3 g gravity, about 92 m/s flat out);
+on screen that is 1.1 g and about 200 km/h. Show a speed as `v * 3.6 * PACE`, a duration as `t / PACE`. `race.time`, `car.lapT`, `last`, `best` and `finishT` already count real seconds. The countdown runs unpaced (nothing moves in it).
+The frame loop hands `frame` handlers the paced dt, so particles and debris stay in step with the cars. `SD.simulate` and `SD.stepAll` take simulated seconds.
+Steering is grip limited: yaw rate is `SD.steerRate(speed)` = `min(YAW, LAT / speed)`, so a car turns in less the faster it goes. Anything that steers a car (AI, test drivers) should divide the yaw rate it wants by that.
 `python3 test/routes.py <outdir>` times every alternate route against the main track (good run, clipped mouth, baffle, too slow for a gap), checks laps and places across forks and merges, and counts how the AI uses the routes at each difficulty.
 Between rendered frames `car.pos` and `car.q` hold a blend of the last two fixed steps (`SD.blend(a)`, called by the frame loop); `SD.stepAll` puts the true pose back first, so step handlers never see the blend.
 
