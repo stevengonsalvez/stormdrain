@@ -21,6 +21,7 @@ Between rendered frames `car.pos` and `car.q` hold a blend of the last two fixed
 | 00-core.js | utils, `SD`, renderer, scene, lights, `canvasTex`, shared textures |
 | 10-track.js | `buildTrack(def)`, `tkSpur` (alternate routes, `track.spurs`), `SD.trackDefs`, `SD.loadTrack(i)` |
 | 11-world.js | `buildWorld(track)`, signage, landmarks, speed pads (prefix `tk`) |
+| 12-london.js | London world builder `lnWorld(track)` and the `londonsw1` def (prefix `ln`) |
 | 20-car.js | `buildCar(scheme)`, trails, particle pool (`emit`, `burst`, `rv`), `animCar` |
 | 30-physics.js | `newCar`, `pose`, `place`, `stepCar`, `SD.blast`, `SD.respawn`, car contact, `SD.stepAll` |
 | 40-race.js | car pool, `SD.setupRace`, countdown, laps, places |
