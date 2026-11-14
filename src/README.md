@@ -28,6 +28,7 @@ Between rendered frames `car.pos` and `car.q` hold a blend of the last two fixed
 | 50-ai.js | AI drivers |
 | 55-weapons.js | pickups, weapons, projectiles (new) |
 | 57-destruct.js | destructible scenery and debris (new) |
+| 58-traffic.js | live traffic (buses, cabs) on a track whose def has `traffic`: `SD.traffic`, contact with cars (prefix `tf`) |
 | 60-input.js | keyboard maps, gamepads, touch |
 | 70-audio.js | `initAudio`, `setSound(on)`, `soundOn`, `updateAudio(live)`, `SD.sfx` |
 | 80-post.js | render targets, bloom, final composite (`pass`, `mFinal`) |
@@ -72,6 +73,8 @@ Known limit: a seeker, rocket or mine let go inside a route appears on the main 
 - Daylight tracks (optional `trackDef` fields, see the comment above the defs in 10-track.js): `world: 'desert'` picks the desert builder in 11-world.js, `upright` with `free` control point ranges, `ground` (floor height, also `track.water`), `kinds` (surface names, read back per sample as `track.kind[i]`, an index into `def.kinds`). The built track adds `shade[i]` (0 to 1, how covered the sample is), `clear [[s0, s1]]` (stretches with empty margins, the only places the destruct module adds its own structures), `sky`, and `landmarks`: the world builder draws none of the listed ones, only their ground shadow, which each entry's `hide()` / `show()` lifts and restores as its destruct target falls and resets. `SD.targets` lists landmark structures first, in landmark order. A landmark entry with `ghost: true` (or `def.dsGhost = true`) tells the destruct module a static mesh already stands there, so it shows its own pieces only once the structure falls.
 - `trackDef.landmarks [{kind, pos, s?, h?, w?, show?}]` (optional): scenery the destruct module builds and may bring down, `pos` is the base at ground level. Kinds: `tower`, `tailfin`, `hangar`, `watertower`; street furniture for flat walled roads: `scaffold` (stood 3.6 m outside the kerb whatever `pos` says), `gantry` and `roadworks` (over the road at `s`, a leg 3.9 m outside each kerb), `shelter`, `phonebox`; anything else is a plain tower. Street furniture is skipped in the first 100 m and last 70 m of the lap, within 60 m of a route fork or merge or of a hazard the track published itself, and where the road is walled. `show: true` picks the final-lap showpiece (default: the tallest, the last of equals). `def.dsProcedural = false` stops the module adding its own; `def.dsMirror = y` makes it draw every piece again mirrored about height y.
 - `SD.targets`: `[{pos, alive, r, kind}]` destructible scenery, replaced on every `track`. An `explosion` within radius + 10 m of `pos` collapses it, or call `SD.dsCollapse(target)`. Optional for other modules.
+- `trackDef.traffic { n, runs }` (optional) turns live traffic on for that track: `n` vehicles out at once (the density, up to 16), `runs [[from, to, lanes]]` the stretches of the main track they may use, in metres, with a bit mask of lanes (1 left kerb lane, 2 left of the crown, 4 right of the crown, 8 right kerb lane). Everything outside a run is kept clear. Rules are at the top of 58-traffic.js: one lane and one speed per vehicle, at most two lanes of a run in use, nothing joins or leaves where a camera can see it (a vehicle seen at the end of its run stops at the line), nothing moves in the countdown.
+- `SD.traffic`: `{live, n, list [{on, kind (0 bus, 1 cab), s, th, x (metres right of the crown), v, len, w, h, run, lane, halt, pos}], runs, hits, set(n), clear(), at(s, th, pad)}`. `live` is false on a track without traffic. `set(n)` changes the density until the next track load, `clear()` empties the road at once (tests that time a scripted car), `at` returns the vehicle covering a point of the main track or null. Vehicles are never moved by anything: a car that meets one is slowed and pushed aside (it is never launched or reset by traffic), weapons pass through. Test: `python3 test/traffic.py <outdir>`.
 - `SD.wp`: weapons API `{K, ids, use(car), hit(car, power, owner, kind), give(car, id), stats()}`. Each item has a spawn weight `w`; `give(car)` without an id rolls from those. Item ids (players see `name`, each with its own `css` colour and `glyph`): `eel` SEEKER (kind `homing`), `rocket` ROCKET (`direct`, unguided along its lane), `sluice` SURGE (`surge`), `valve` SHIELD (`shield`), `fatberg` MINE (`mine`), `hammer` SHOCKWAVE (`shock`), `stasis` SLOW-MO (`slow`). Cars hold two powers: `item` is what fire uses, `item2` waits behind it and moves up (HUD slots 1 and 2, top centre). Cars also carry `shield`, `warn`, `slow` (seconds its time runs at half rate, applied by `SD.stepAll`), `slowing` (seconds its own slow-mo has left) and `lock` (the car a held seeker would chase, drawn as the HUD reticle).
 - `SD.items`: registry `id -> {name}` for whatever `car.item` holds. The HUD shows `SD.items[car.item].name`.
 - `SD.blast(car, impulseVec3, spin)`: knock a car off the surface, tumbling. It lands on either side and keeps going.
@@ -87,6 +90,7 @@ Driving: `input {steer -1..1, gas 0..1, brake 0..1, boost bool, fire bool}`, `bo
 Modifiers others may set: `power` (thrust multiplier, 1), `surge` (seconds of free extra thrust), `drag` (seconds of heavy drag), `lane` (AI home th), `item` (held weapon id or null).
 Race: `total` (metres since the start line, the source of truth for order), `lap, lapT, last, best, place, finished, finishT`.
 Routes: `br` (spur the car is on + 1, 0 = main track), `bu` (metres along it), `bi` (spur sample), `rk` (route in progress + 1), `rkT` (`total` at its fork), `noFork` (true keeps a car out of every route).
+Traffic: `tfT` (traffic clock at the last contact), `tfPush` (metres the car is still being shouldered aside).
 Add your own fields freely, prefixed if generic (weapons own `shield`).
 
 ## Events (`SD.on(name, fn)`, `SD.emit(name, a, b, c)`)
@@ -114,11 +118,12 @@ Add your own fields freely, prefixed if generic (weapons own `shield`).
 | `fire` | car, id | car used its item |
 | `hit` | victim, owner, kind | a weapon hit a car |
 | `absorb` | car, owner, kind | a shield ate a hit |
+| `traffic` | car, vehicle, speed | a car touched a traffic vehicle (once per contact; speed is the closing speed) |
 
 ## Rules
 
 - Only edit the files you own. If you need a change elsewhere, do not make it: put the exact diff in your report.
-- Prefix every new top-level name with your module prefix (`tk`, `ai`, `wp`, `ds`, `ui`, `au`): one shared scope.
+- Prefix every new top-level name with your module prefix (`tk`, `ai`, `wp`, `ds`, `ui`, `au`, `tf`): one shared scope.
   Do not reuse the scratch vectors `tA tB tC nrm lat fw up rt`: declare your own.
 - The scene renders once per view (up to 4x per frame). Keep draw calls low: InstancedMesh or pooled meshes,
   no per-frame allocation, no new lights (4 player PointLights already exist).
