@@ -56,7 +56,7 @@ function aiBuild(tr) {
   // speed cap: enough steering authority left to hold a lane on the floor, and enough support left over crests
   const brake = () => { for (let k = 2 * n - 1; k >= 0; k--) { const i = k % n, j = (i + 1) % n; vcap[i] = Math.min(vcap[i], Math.sqrt(vcap[j] * vcap[j] + 2 * 36 * ds)); } };
   for (let i = 0; i < n; i++) {
-    let v = 150; for (; v > 24; v -= 2) if (v * Math.abs(kq[i]) * (1 - ASSIST) <= .8 * lerp(2.1, 1.05, Math.min(1, v / 100))) break;
+    let v = 150; for (; v > 24; v -= 2) if (v * Math.abs(kq[i]) * (1 - ASSIST) <= .8 * steerRate(v)) break;
     vcap[i] = v; crest[i] = kn[i] < 0 ? Math.min(150, Math.sqrt((Math.max(0, gn[i]) + GRIP_MAX - AI_SUP - 6) / -kn[i])) : 150;
   }
   // crests that would throw a car: stay glued (crest speed), unless a driverless test car launched from three lanes at every speed up to the
@@ -313,7 +313,7 @@ function aiSpur(c, a, dt) {
   const pm = lerp(.42, .2, clamp(v / 100, 0, 1)) * (1 + .25 * p.aggr), pd = clamp(e * R / Ld, -pm, pm);
   aiU.crossVectors(sp.T[iS], sp.N[iS]); const s1 = Math.sin(th), c1 = Math.cos(th), kL = sp.K[iS].dot(sp.N[iS]) * s1 + sp.K[iS].dot(aiU) * c1;
   aiU.crossVectors(sp.T[i], sp.N[i]); const gL = 30 * (sp.N[i].y * s1 + aiU.y * c1), ff = gL / (7 * Math.max(v, 20));
-  const rate = lerp(2.1, 1.05, clamp(v / 100, 0, 1)) * clamp(c.vF / 8, -1, 1);
+  const rate = steerRate(v) * clamp(c.vF / 8, -1, 1);
   inp.steer = clamp((p.kp * (pd + ff - c.psi) + c.vs * kL * (1 - ASSIST)) / (rate < 0 ? Math.min(rate, -.3) : Math.max(rate, .3)), -1, 1);
   inp.gas = 1; inp.brake = 0; inp.boost = sp.open && c.boost > .1 && v < sp.need + 25; // a jump wants all the speed there is
 }
@@ -354,7 +354,7 @@ SD.aiDrive = (c, dt) => {
   // The rate and the 7 /s side-slip decay mirror stepCar in 30-physics.js.
   const iS = (i + Math.round(sp * .09 / tk.ds)) % n, s1 = Math.sin(th), c1 = Math.cos(th);
   const kL = tk.kn[iS] * s1 + tk.kb[iS] * c1, gL = tk.gn[i] * s1 + tk.gb[i] * c1, ff = gL / (7 * Math.max(sp, 20));
-  const rate = lerp(2.1, 1.05, clamp(sp / 100, 0, 1)) * clamp(c.vF / 8, -1, 1);
+  const rate = steerRate(sp) * clamp(c.vF / 8, -1, 1);
   inp.steer = clamp((p.kp * (pd + ff - c.psi) + c.vs * kL * (1 - ASSIST)) / (rate < 0 ? Math.min(rate, -.3) : Math.max(rate, .3)), -1, 1);
 
   // speed
