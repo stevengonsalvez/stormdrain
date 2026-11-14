@@ -203,7 +203,7 @@ function tkRoutes(track, grp, o) {
   const bg = flat(bk, bku, o.bank); if (bg) { bg.setAttribute('color', new T3.Float32BufferAttribute(bkc, 3)); bg.computeVertexNormals(); }
   inst(dark, night ? tkDark : new T3.MeshLambertMaterial({ color: 0x24262a })); inst(lit, night ? tkBeacon : new T3.MeshLambertMaterial({ color: 0xc98a12 })); if (o.scrap) inst(scrap, o.scrap);
 }
-function buildWorld(track) { return track.def.world === 'desert' ? tkDesert(track) : tkNight(track); }
+function buildWorld(track) { return track.def.world === 'london' ? lnWorld(track) : track.def.world === 'desert' ? tkDesert(track) : tkNight(track); }
 
 function tkNight(track) {
   const grp = new T3.Group(), def = track.def, theme = def.theme || SD.trackDefs[0].theme;
