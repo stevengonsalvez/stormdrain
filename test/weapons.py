@@ -14,19 +14,21 @@ def check(ok, msg, detail=''):
 
 HELPERS = '''() => {
   const SD = window.__sd; let sd = 12345; Math.random = () => (sd = (sd * 16807) % 2147483647) / 2147483647;
-  const ev = { hit: [], absorb: [], explosion: [], pickup: [], fire: [], sfx: {} }, press = {}; let all = false;
+  const ev = { hit: [], absorb: [], explosion: [], pickup: [], fire: [], sfx: {} }, press = {}; let all = false, due = {}, nx = 0;
   SD.on('hit', (c, o, k) => ev.hit.push({ c: c.id, o: o ? o.id : -1, k, t: SD.race.time })); SD.on('absorb', (c, o, k) => ev.absorb.push({ c: c.id, k }));
   SD.on('explosion', (p, r, o) => ev.explosion.push({ r, o: o ? o.id : -1, t: SD.race.time, bad: !isFinite(p.x + p.y + p.z) }));
   SD.on('pickup', (c, id) => ev.pickup.push({ c: c.id, id })); SD.on('fire', (c, id) => ev.fire.push({ c: c.id, id }));
   // scenarios below are scripted against a passive field: pin the lane-holding baseline driver (test/race.py covers the real AI)
   SD.aiDrive = c => { const inp = c.input; inp.steer = Math.max(-1, Math.min(1, (Math.max(-.5, Math.min(.5, (c.lane - c.th) * .5)) - c.psi) * 3)); inp.gas = 1; inp.brake = 0; inp.boost = false; inp.fire = false; c.power = 1; };
   const sfx0 = SD.sfx; SD.sfx = (n, g, p) => { ev.sfx[n] = (ev.sfx[n] || 0) + 1; return sfx0(n, g, p); };
-  SD.on('drive', () => { for (const c of SD.cars) { if (press[c.id] > 0) { c.input.fire = true; press[c.id]--; } else if (all) c.input.fire = !!c.item; } });
+  // `all`: every car fires whatever it holds, and an empty car is handed the next power in rotation every 8 s, so a full race uses all of them however the pickups fall
+  SD.on('drive', () => { for (const c of SD.cars) { if (press[c.id] > 0) { c.input.fire = true; press[c.id]--; } else if (all) {
+    if (!c.item && !SD.locked && SD.race.time - (due[c.id] || 0) >= 8) { due[c.id] = SD.race.time; c.item = SD.wp.ids[nx++ % SD.wp.ids.length]; } c.input.fire = !!c.item; } } });
   const gap = (a, b) => ((b - a + SD.track.len / 2) % SD.track.len + SD.track.len) % SD.track.len - SD.track.len / 2;
   const bad = () => SD.cars.some(c => !isFinite(c.pos.x + c.pos.y + c.pos.z + c.s + c.th + c.psi + c.total + c.vel.x + c.vel.y + c.vel.z));
   window.T = { ev, gap, bad,
     clear() { for (const k of ['hit', 'absorb', 'explosion', 'pickup', 'fire']) ev[k].length = 0; },
-    race(realtime) { SD.setupRace(1, 7); SD.layout(1); SD.state = realtime ? 'drive' : 'paused'; SD.simulate(3.4); SD.cars[0].auto = true; T.clear(); return SD.cars[0]; },
+    race(realtime) { sd = 12345; due = {}; nx = 0; SD.setupRace(1, 7); SD.layout(1); SD.state = realtime ? 'drive' : 'paused'; SD.simulate(3.4); SD.cars[0].auto = true; T.clear(); return SD.cars[0]; },
     press(c, id) { if (id) c.item = id; press[c.id] = 3; },
     all(on) { all = on; },
     until(fn, max) { for (let i = 0; i < max * 120; i++) { SD.simulate(1 / 120); if (fn()) return true; } return false; },
@@ -69,14 +71,20 @@ with sync_playwright() as p:
     print(json.dumps(r, indent=1))
     check(all(300 <= g <= 500 for g in r['gaps']), 'rows every 300 to 500 m', r['gaps']); check(all(3 <= s <= 4 for s in r['sizes']), 'rows of 3 or 4', r['sizes'])
     check(r['wall'] >= 4, 'pickups on walls and ceilings', r['wall']); check(len(r['items']) == 7, 'seven items registered', r['items'])
-    r = pg.evaluate('''() => { const SD = window.__sd, c = T.race(), P = SD.pickups[0], keep = [P.s, P.pos.clone()], ids = SD.wp.ids, o = {};
-      P.s = c.s; P.pos.copy(c.pos); SD.simulate(1 / 120); o.item = c.item; o.off = !P.on; o.ev = T.ev.pickup.length; P.s = keep[0]; P.pos.copy(keep[1]);
+    r = pg.evaluate('''() => { const SD = window.__sd, c = T.race(), P = SD.pickups[0], keep = [P.s, P.pos.clone()], ids = SD.wp.ids, o = {}, PK = SD.pickups;
+      const mixed = () => PK.every(p => ids.includes(p.id) && (p.row < 0 || !PK.some(q => q !== p && q.on && p.on && q.row === p.row && q.id === p.id)));
+      o.typed = mixed(); o.shape = Object.keys(P).join(','); o.rows = [...new Set(PK.map(p => p.row))].filter(r => r >= 0).slice(0, 4).map(r => PK.filter(p => p.row === r).map(p => p.id).join(' ')); o.shown = P.id;
+      P.s = c.s; P.pos.copy(c.pos); SD.simulate(1 / 120); o.item = c.item; o.off = !P.on; o.ev = T.ev.pickup.length; o.evId = T.ev.pickup[0] && T.ev.pickup[0].id; P.s = keep[0]; P.pos.copy(keep[1]);
       SD.simulate(5.8); o.stillOff = !P.on; SD.simulate(.4); o.backOn = P.on; o.known = ids.includes(o.item); o.hud = SD.items[o.item].name;
-      const dist = place => { const k = {}; c.place = place; for (let i = 0; i < 4000; i++) { const id = SD.wp.give(c); k[id] = (k[id] || 0) + 1; } return k; };
-      o.first = dist(1); o.last = dist(8); c.item = null; return o; }''')
-    print(json.dumps(r)); atk = lambda d: (d.get('eel', 0) + d.get('sluice', 0) + d.get('hammer', 0)) / 4000
-    check(r['known'] and r['off'] and r['ev'] == 1, 'driving through a pickup gives an item', r['item']); check(r['stillOff'] and r['backOn'], 'pickup respawns after about 6 s')
-    check(atk(r['last']) > atk(r['first']) + .3, 'back markers draw stronger items', '%.2f vs %.2f' % (atk(r['last']), atk(r['first'])))
+      // what the track offers over time: put every pickup out and let it come back, 500 times over, and count what comes up
+      o.back = P.id; const k = {}; let n = 0, ok = true; c.item = c.item2 = 'valve'; c.shield = 0;
+      for (let i = 0; i < 500; i++) { for (const p of PK) { p.on = false; p.t = 0; } SD.simulate(1 / 120); ok = ok && mixed() && PK.every(p => p.on); for (const p of PK) { k[p.id] = (k[p.id] || 0) + 1; n++; } }
+      o.mixed = ok; o.share = {}; o.w = {}; let ws = 0; for (const id of ids) ws += SD.items[id].w; for (const id of ids) { o.share[id] = +((k[id] || 0) / n).toFixed(3); o.w[id] = +(SD.items[id].w / ws).toFixed(3); } c.item = c.item2 = null; return o; }''')
+    print(json.dumps(r)); sh = r['share']
+    check(r['typed'] and 'id' in r['shape'].split(','), 'every pickup shows a power, and no two lit pickups in a row show the same one', r['rows'])
+    check(r['known'] and r['off'] and r['ev'] == 1 and r['item'] == r['shown'] and r['evId'] == r['shown'], 'driving through a pickup gives exactly the power it showed', [r['shown'], r['item']]); check(r['stillOff'] and r['backOn'], 'pickup respawns after about 6 s')
+    check(r['mixed'], 'rows stay mixed through 500 respawns')
+    check(min(sh.values()) > .05 and sh['stasis'] == min(sh.values()) and sh['stasis'] < sh['hammer'] < sh['sluice'] and all(abs(sh[i] - r['w'][i]) < .06 for i in sh), 'what comes up follows the spawn weights', sh)
 
     print('gutter eel')
     r = pg.evaluate('''() => { const SD = window.__sd, c = T.race(), o = {}; SD.simulate(2); T.press(c, 'eel'); SD.simulate(2 / 120); const e = SD.wp.eels.find(e => e.on);
@@ -95,13 +103,13 @@ with sync_playwright() as p:
       put(-25); T.clear(); c.item2 = 'valve'; T.press(c, 'rocket'); SD.simulate(3 / 120); o.launched = T.ev.fire.filter(e => e.id === 'rocket' && e.c === c.id).length; o.slot1 = c.item; o.slot2 = c.item2;
       o.hit = T.until(() => T.ev.hit.length > 0, 1); o.ev = T.ev.hit[0]; o.lead = lead.id; o.me = c.id; c.item = null;
       SD.simulate(3); put(30); T.clear(); T.press(c, 'rocket'); SD.simulate(3); o.missHits = T.ev.hit.length; o.left = SD.wp.stats().eels;
-      const P = SD.pickups[0], keep = [P.s, P.pos.clone()]; c.item = 'eel'; c.item2 = null; P.on = true; P.s = c.s; P.pos.copy(c.pos); SD.simulate(1 / 120); o.filled = c.item === 'eel' && !!c.item2;
+      const P = SD.pickups[0], keep = [P.s, P.pos.clone()]; c.item = 'eel'; c.item2 = null; P.on = true; P.s = c.s; P.pos.copy(c.pos); const shown = P.id; SD.simulate(1 / 120); o.filled = c.item === 'eel' && c.item2 === shown;
       P.on = true; P.s = c.s; P.pos.copy(c.pos); SD.simulate(1 / 120); o.fullKeeps = P.on; P.s = keep[0]; P.pos.copy(keep[1]); c.item = c.item2 = null; return o; }''')
     print(json.dumps(r))
     check(r['launched'] == 1 and r['slot1'] == 'valve' and r['slot2'] is None, 'firing spends slot 1 and slot 2 moves up', [r['slot1'], r['slot2']])
     check(r['hit'] and r['ev']['k'] == 'rocket' and r['ev']['c'] != r['me'] and r['ev']['o'] == r['me'], 'rocket hits a car in its lane ahead', r['ev'])  # the pack is tight this early: any car in the lane counts
     check(r['missHits'] == 0 and r['left'] == 0, 'rocket with nothing ahead burns out', [r['missHits'], r['left']])
-    check(r['filled'] and r['fullKeeps'], 'a second pickup fills slot 2, a third is left on the track')
+    check(r['filled'] and r['fullKeeps'], 'a second pickup fills slot 2 with the power it showed, a third is left on the track')
 
     print('open sluice')
     r = pg.evaluate('''() => { const SD = window.__sd, c = T.race(), o = {}; SD.simulate(6); const S = T.snap(); SD.simulate(1.5); o.ctrl = c.vF; T.restore(S);
@@ -159,10 +167,26 @@ with sync_playwright() as p:
     pg.evaluate('() => { const SD = window.__sd, c = T.race(true); SD.simulate(1.3); }'); shot('hammer', '() => { const SD = window.__sd; T.press(SD.cars[0], "hammer"); SD.simulate(.1); }', 300)
     shot('hammer-late', '() => { window.__sd.state = "drive"; window.__sd.simulate(.2); }', 0)
 
+    print('pickup signs at 80 m: night and desert, 1 and 2 players')
+    APPROACH = '''async ([ti, players, d]) => { const SD = window.__sd; if (SD.cfg.track !== ti) SD.loadTrack(ti); const L = SD.track.len, gap = (a, b) => ((b - a + L / 2) % L + L) % L - L / 2;
+      SD.setupRace(players, 8 - players); SD.layout(players); SD.state = 'drive'; for (const c of SD.cars) c.auto = true; const c = SD.cars[0]; SD.simulate(3.4); let row = null;
+      for (let i = 0; i < 120 * 90 && !row; i++) { SD.simulate(1 / 120); row = SD.pickups.find(p => !p.br && gap(c.s, p.s) > d + 110 && gap(c.s, p.s) < d + 113 && SD.track.A[Math.floor(p.s / SD.track.ds) % SD.track.n] < 2); }
+      if (!row) return null; const s0 = row.s, mine = SD.pickups.filter(p => p.s === s0); // real frames from here so the camera is where a player would have it, then freeze d metres short
+      await new Promise(res => { const f = () => { for (const p of mine) { p.on = true; p.t = 0; } if (gap(c.s, s0) <= d) { SD.state = 'paused'; res(); } else requestAnimationFrame(f); }; f(); });
+      const v = SD.views[0], cam = v.cam, H = v.h * document.querySelector('#app').clientHeight, P11 = cam.projectionMatrix.elements[5];
+      return { at: +gap(c.s, s0).toFixed(1), row: mine.map(p => p.id), px: mine.map(p => { const dz = -p.pos.clone().applyMatrix4(cam.matrixWorldInverse).z; return Math.round(Math.min(p.big, Math.max(2.1, 34 * dz * 2 / (P11 * H))) / dz * P11 * H / 2); }) }; }'''
+    day = pg.evaluate('() => window.__sd.trackDefs.findIndex(t => t.world === "desert")')
+    for ti, tn in ((0, 'night'), (day, 'desert')):
+        for pl in (1, 2):
+            if ti < 0: continue
+            r = pg.evaluate(APPROACH, [ti, pl, 80]); pg.wait_for_timeout(150); name = 'signs-%s-%dp' % (tn, pl); pg.screenshot(path=os.path.join(out, name + '.png')); print('  ', name, json.dumps(r))
+            check(bool(r) and len(set(r['row'])) == len(r['row']) and min(r['px']) >= (24 if pl == 1 else 14), '%s, %d player: a mixed row, each sign at least %d px across at 80 m' % (tn, pl, 24 if pl == 1 else 14), r and r['px'])
+    pg.evaluate('() => { const SD = window.__sd; SD.loadTrack(0); T.race(); }')
+
     if not quick:
         print('full race, every car fires on sight')
         r = pg.evaluate('''() => { const SD = window.__sd, c = T.race(), mx = { eels: 0, mines: 0, fx: 0, hazards: 0 }, per = {}; T.all(true); let nan = false, t = 0, worstAir = 0;
-          for (; t < 400 && !SD.race.done; t++) { SD.simulate(1); if (T.bad()) nan = true; const s = SD.wp.stats(); for (const k in mx) mx[k] = Math.max(mx[k], s[k]); for (const x of SD.cars) worstAir = Math.max(worstAir, x.air * !x.on); }
+          for (; t < 900 && !SD.race.done; t++) { SD.simulate(1); if (T.bad()) nan = true; const s = SD.wp.stats(); for (const k in mx) mx[k] = Math.max(mx[k], s[k]); for (const x of SD.cars) worstAir = Math.max(worstAir, x.air * !x.on); }
           for (const f of T.ev.fire) per[f.id] = (per[f.id] || 0) + 1; const hits = T.ev.hit.length, abs = T.ev.absorb.length;
           const o = { nan, done: SD.race.done, raceTime: +SD.race.time.toFixed(1), order: SD.race.order.map(x => x.name + ' ' + (x.finished ? x.finishT.toFixed(1) : 'lap ' + x.lap)), max: mx, fired: per, pickups: T.ev.pickup.length, hits, absorbed: abs, explosions: T.ev.explosion.length, badExpl: T.ev.explosion.filter(e => e.bad).length, worstAir: +worstAir.toFixed(2), sfx: T.ev.sfx };
           T.all(false); for (const x of SD.cars) x.item = null; SD.simulate(36); o.after = SD.wp.stats(); if (T.bad()) o.nan = true;
