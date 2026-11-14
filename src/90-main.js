@@ -17,10 +17,10 @@ function placeRain(v, open, dt) {
 const viewPool = [], RECTS = { 1: [[0, 0, 1, 1]], 2: [[0, 0, 1, .5], [0, .5, 1, .5]], 4: [[0, 0, .5, .5], [.5, 0, .5, .5], [0, .5, .5, .5], [.5, .5, .5, .5]] };
 SD.layout = (players, orbit) => {
   const n = players === 3 ? 4 : players; SD.views.length = 0;
-  while (viewPool.length < n) viewPool.push({ i: viewPool.length, car: null, cam: new T3.PerspectiveCamera(70, 1, .3, 2600), camF: V(1, 0, 0), camU: V(0, 1, 0), fov: 70, shake: 0, rain: 0, orbit: false, spectate: false, x: 0, y: 0, w: 1, h: 1, hud: makeHud() });
+  while (viewPool.length < n) viewPool.push({ i: viewPool.length, car: null, cam: new T3.PerspectiveCamera(70, 1, .3, 2600), camF: V(1, 0, 0), camU: V(0, 1, 0), fov: 70, shake: 0, bo: 0, rain: 0, orbit: false, spectate: false, x: 0, y: 0, w: 1, h: 1, hud: makeHud() });
   viewPool.forEach((v, k) => {
     v.hud.root.hidden = k >= n; if (k >= n) return; const r = RECTS[n][k]; v.x = r[0]; v.y = r[1]; v.w = r[2]; v.h = r[3];
-    v.spectate = k >= players; v.orbit = !!orbit; v.car = SD.cars[v.spectate ? SD.cars.length - 1 : k]; v.camF.copy(v.car.t); v.camU.copy(v.car.n); v.shake = 0; v.hud.sect = -1;
+    v.spectate = k >= players; v.orbit = !!orbit; v.car = SD.cars[v.spectate ? SD.cars.length - 1 : k]; v.camF.copy(v.car.t); v.camU.copy(v.car.n); v.shake = v.bo = 0; v.hud.sect = -1;
     const st = v.hud.root.style; st.left = v.x * 100 + '%'; st.top = v.y * 100 + '%'; st.width = v.w * 100 + '%'; st.height = v.h * 100 + '%'; st.setProperty('--pc', v.car.scheme.css);
     SD.views.push(v);
   });
@@ -42,10 +42,10 @@ function updateCam(v, dt) { // chase camera: up follows the surface under the ca
     v.camF.lerp(tA, 1 - Math.exp(-6 * dt)).normalize(); camR.crossVectors(v.camF, v.camU).normalize();
     if (v.camU.dot(c.n) < -.9) v.camU.addScaledVector(camR, .08);
     v.camU.lerp(c.n, 1 - Math.exp(-5 * dt)).normalize();
-    v.fov += (62 + 20 * Math.min(1, sp01) + (bo ? 8 : 0) - v.fov) * Math.min(1, dt * 4); v.shake *= Math.exp(-6 * dt);
+    v.fov += (62 + 20 * Math.min(1, sp01) + (bo ? 8 : 0) - v.fov) * Math.min(1, dt * 4); v.shake *= Math.exp(-6 * dt); v.bo += ((bo ? 1 : 0) - v.bo) * Math.min(1, dt * 5); // eased: boost used to snap the camera a metre in one frame
   }
   tB.copy(v.camF); if (v.orbit) tB.applyAxisAngle(v.camU, Math.sin(SD.time * .21) * 2.4);
-  const dist = 6.6 + sp01 * 2.2 + (bo ? 1 : 0), sh = reduced || SD.state === 'paused' ? 0 : v.shake * .5 + (bo ? .015 : 0) + sp01 * sp01 * .006; // hits shake hard, speed only hums
+  const dist = 6.6 + sp01 * 2.2 + v.bo, sh = reduced || SD.state === 'paused' ? 0 : v.shake * .5 + v.bo * .015 + sp01 * sp01 * .006; // hits shake hard, speed only hums
   cam.position.copy(c.pos).addScaledVector(tB, -dist).addScaledVector(v.camU, 2.7);
   cam.position.x += (Math.random() - .5) * sh; cam.position.y += (Math.random() - .5) * sh; cam.position.z += (Math.random() - .5) * sh;
   cam.up.copy(v.camU); cam.lookAt(look.copy(c.pos).addScaledVector(tB, 12).addScaledVector(v.camU, 1.2)); cam.fov = v.fov * (cam.aspect > 2.4 ? .74 : 1); cam.updateProjectionMatrix(); // letterbox views (2 players) would otherwise see a fisheye strip
@@ -60,7 +60,7 @@ function renderView(v, dt) { // scene to HDR target, bright pass, two blur round
   mBright.uniforms.t.value = rtScene.texture; pass(mBright, rtA);
   for (const sc of [1, 2.4]) { mBlur.uniforms.t.value = rtA.texture; mBlur.uniforms.d.value.set(sc / rtA.width, 0); pass(mBlur, rtB); mBlur.uniforms.t.value = rtB.texture; mBlur.uniforms.d.value.set(0, sc / rtA.height); pass(mBlur, rtA); }
   mFinal.uniforms.tS.value = rtScene.texture; mFinal.uniforms.tB.value = rtA.texture; mFinal.uniforms.uTime.value = SD.time % 97; mFinal.uniforms.uExp.value = SD.env.exposure; mFinal.uniforms.uBloom.value = SD.env.bloom;
-  mFinal.uniforms.uBlur.value = reduced ? 0 : Math.min(.2, sp01 * sp01 * .085 + (c.boosting || c.surge > 0 ? .05 : 0));
+  mFinal.uniforms.uBlur.value = reduced ? 0 : Math.min(.2, sp01 * sp01 * .085 + v.bo * .05);
   const W = app.clientWidth || innerWidth, Hh = app.clientHeight || innerHeight;
   renderer.setViewport(v.x * W, (1 - v.y - v.h) * Hh, v.w * W, v.h * Hh); renderer.setScissor(v.x * W, (1 - v.y - v.h) * Hh, v.w * W, v.h * Hh); renderer.setScissorTest(true);
   pass(mFinal, null);
