@@ -231,6 +231,7 @@ function wpStepEel(e, dt, cars) {
   if (tg) { let d = tg.th - e.th; if (closed) d = mod(d + PI, 2 * PI) - PI; const mx = wpK.eelTurn / f.R * dt; e.th += clamp(d, -mx, mx); }
   if (closed) e.th = mod(e.th + PI, 2 * PI) - PI; else e.th = clamp(e.th, .08 - f.A, f.A - .08);
   track.toWorld(e.s, e.th, .9, e.pos);
+  if (SD.traffic && SD.traffic.at(e.s, e.th, .4)) { wpA.copy(e.pos); const own = e.owner, kind = e.dumb ? 'rocket' : 'eel'; wpEelOff(e, false); wpBoom(wpA, null, 8, 4.5, own, own, kind); return; } // live traffic stops a shot: it bursts on the bus or cab in its way
   if (tg) { const eta = Math.max(.05, wpGap(e.s, tg.s) / Math.max(15, e.v - tg.vs)); if (!tg.warn || eta < tg.warn) tg.warn = eta; }
   for (let i = 0; i < cars.length; i++) {
     const c = cars[i]; if (c === e.owner) continue; const g = wpGap(e.s, c.s); if (g > 7 || g < -7) continue;
