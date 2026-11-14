@@ -59,7 +59,7 @@ function lnPlan() {
   }
   return lnGeo = { pts, A, L, xz, sNear, yAt, hwAt, dense, cum };
 }
-const lnDef = { id: 'londonsw1', name: 'LONDON SW1', upright: true, world: 'london', ground: -45, kinds: ['street', 'bridge', 'tunnel', 'tube'], dsProcedural: false,
+const lnDef = { id: 'londonsw1', name: 'LONDON SW1', upright: true, world: 'london', ground: -45, kinds: ['street', 'bridge', 'tunnel', 'tube'], dsProcedural: false, dsMirror: 0, // dsMirror: the destruct module copies its pieces upside down about street level, like everything else on a mirrored street
   // sections: 0 Piccadilly, 1 Pall Mall, 2 Trafalgar, 3 Whitehall, 4 Parliament Sq, 5 Westminster Br, 6 South Bank, 7 Waterloo Br, 8 underpass, 9 Strand, 10 gallery, 11 Haymarket
   pads: [[0, 300, .055], [3, 200, -.06], [3, 260, .06], [5, 250, 0], [8, 110, PI / 2, 3, 60, PI / 2], [8, 140, -PI / 2, 3, 60, -PI / 2], [9, 40, .05], [11, 120, -.05]], // none on the Strand inside 160 m of the leap fork: a surge there would outrun the route
   routes: [{ name: 'WATERLOO TUBE', note: 'Under the river · tight', kind: 'pipe', a: 2512, tha: -.055, ma: .03, b: 3300, thb: -1, mb: .4, need: 40,
@@ -258,8 +258,13 @@ function lnWorld(track) {
   const stone = (x, y0, y1, z, sx, sz, rot, col) => slab(st, x, yG + y0, yG + y1, z, sx, sz, rot, col), cone = (x, y0, y1, z, r, col) => rod(cn, va.set(x, yG + y0, z), vb.set(x, yG + y1, z), r, col);
   const tower = (x, z, w, h, col, spire, sc) => { stone(x, 0, h, z, w, w, 0, col); if (spire) cone(x, h, h + spire, z, w * .62, sc === undefined ? col : sc); };
 
-  /* ---- street furniture the destruct module may bring down: builders' hoist towers on the pavement, nothing else on this track falls ---- */
-  def.landmarks = [[150, 1], [1300, -1], [2250, 1], [3600, 1], [4420, -1]].map(e => { const i = fr(iOf(e[0])); at(i, e[1], lipB[i] + 7.5, 0, va); keep.push([va.x, va.z, 13]); return { kind: 'scaffold', pos: va.clone(), s: i * ds, h: 19 }; });
+  /* ---- street furniture the destruct module builds and may bring down; nothing else on this track falls. Scaffolding on building fronts (the
+     facade stays behind it), sign and roadworks gantries over the road, bus shelters; the call boxes join the list in the kerbside loop below.
+     Rows are [kind, s, side (1 right, -1 left, 0 over the road), metres outside the kerb, height, showpiece]. All clear of the grid, the Cenotaph,
+     both route forks and merges and the underpass; the gantries stand midway between street lamps. ---- */
+  def.landmarks = [['scaffold', 150, 1, 5, 19], ['shelter', 560, -1, 4.7], ['gantry', 767.5, 0], ['scaffold', 1300, -1, 5, 19], ['roadworks', 2167.5, 0], ['scaffold', 2275, 1, 5, 19], ['shelter', 2400, -1, 4.7],
+    ['scaffold', 3600, 1, 5, 19], ['gantry', 4092.5, 0], ['shelter', 4330, 1, 4.7], ['scaffold', 4420, -1, 5, 19, true]].map(e => { const i = fr(iOf(e[1])); if (e[2]) at(i, e[2], lipB[i] + e[3], 0, va); else va.copy(P[i]).setY(yG);
+      return { kind: e[0], pos: va.clone(), s: i * ds, h: e[4], show: !!e[5] }; });
 
   /* ---- Piccadilly Circus: nine curved screens on the outside of the turn, the fountain and its winged archer on the island ---- */
   const scP = [], scU = [];
@@ -389,7 +394,7 @@ function lnWorld(track) {
   for (let s = 90, q = 0; s < len - 60; s += 97 + (q % 3) * 31, q++) { const i = fr(iOf(s)), sg = q % 2 ? -1 : 1; if (walled(i) || isWet(i) || kind[i] !== K_STREET) continue; const rot = rotOf(i), ey = edgeY(i), x = P[i].x + bh.x * sg * (lipB[i] + 1.65), z = P[i].z + bh.z * sg * (lipB[i] + 1.65); if (spurOpen(x, z, 3)) continue;
     if (q % 3 === 0) { slab(st, x, ey + .35, ey + 4.5, z, 2.5, 10.6, rot, L_RED); for (const y of [1.5, 3.2]) glo(x, ey + y, ey + y + .75, z, 2.56, 9.6, rot, G_DIM, 1); glo(x - th2.x * 5.32, ey + 2.5, ey + 2.9, z - th2.z * 5.32, 1.6, .06, rot, G_AMBER, 1); }
     else if (q % 3 === 1) { slab(st, x, ey + .3, ey + 1.25, z, 1.8, 4.5, rot, L_CAB); slab(st, x, ey + 1.25, ey + 1.8, z - th2.x * 0, 1.7, 2.5, rot, L_CAB); glo(x, ey + 1.8, ey + 1.95, z, .45, .2, rot, G_AMBER, 1); for (const e of [-1, 1]) glo(x - th2.x * 2.26 + bh.x * e * .7, ey + .8, ey + .95, z - th2.z * 2.26 + bh.z * e * .7, .3, .06, rot, G_RED, 1); }
-    else { slab(st, x, ey, ey + 2.5, z, .95, .95, rot, L_RED); glo(x, ey + 1, ey + 2.1, z, .99, .7, rot, G_DIM, 1); } }
+    else def.landmarks.push({ kind: 'phonebox', pos: va.set(x, ey, z).clone(), s: i * ds, h: 2.5 }); } // call boxes are the destruct module's to draw: a blast can throw one into the road
 
   /* ---- a jump: black cabs side by side across the gap, and a wall closing each lip of the ramp ---- */
   for (const sp of track.spurs) for (const g of sp.def.gaps || []) { track.lnLeap = { k: track.spurs.indexOf(sp) + 1, u0: g[0], u1: g[1] + 3, y: yG + 1.5 }; // a car that drops this low inside the gap has hit the rank: see the step handler
