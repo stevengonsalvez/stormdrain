@@ -36,7 +36,7 @@ with sync_playwright() as p:
     pg.evaluate('()=>{ const SD = window.__sd; SD.trackDefs.push({ id: "t2", name: "SPILLWAY TEST", pts: SD.trackDefs[0].pts.map(p => [p[0] * .8, p[1], p[2] * 1.3, p[3], p[4], p[5], p[6]]) }); document.querySelector("#b-drive").click(); }')
     pg.wait_for_timeout(300); pg.keyboard.press('Escape'); pg.wait_for_timeout(100); check('escape pauses', pg.evaluate('()=>window.__sd.state'), 'paused'); check('pause focus', pg.evaluate(FOC), ':b-resume')
     tap('ArrowDown'); tap('ArrowDown'); tap('ArrowDown'); tap('ArrowDown'); check('down x3 in pause', pg.evaluate(FOC), ':b-quit'); tap('Enter'); pg.wait_for_timeout(200)
-    check('back on title', pg.evaluate('()=>window.__sd.state'), 'title'); check('track seg has 4', pg.evaluate('()=>document.querySelectorAll("#seg-track button").length'), 4)
+    check('back on title', pg.evaluate('()=>window.__sd.state'), 'title'); check('track seg has 5', pg.evaluate('()=>document.querySelectorAll("#seg-track button").length'), 5)
     pg.click('#seg-track button[data-n="1"]'); pg.wait_for_timeout(600)
     check('track 1 loaded, attract race on it', pg.evaluate('()=>[window.__sd.cfg.track, window.__sd.track.def.id, window.__sd.race.demo, window.__sd.state]'), [1, 'penstock4', True, 'title'])
     check('eyebrow names it', 'PENSTOCK 4' in pg.evaluate('()=>document.querySelector("#m-info").textContent'), True)
