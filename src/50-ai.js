@@ -4,7 +4,8 @@
    1. aiBuild (on 'track'): per-sample tables from track.K/A/R. Lip limits with look-ahead, an inside line and a banked line through bends,
       roof zones in closed pipe, a speed cap, jump tests for crests and boost zones. Nothing is specific to one track.
    2. aiPlan (20 Hz per car, staggered): scores candidate th lanes (line preference, cars ahead and alongside, hazards, pickups, support)
-      and keeps the cheapest as an offset from the driver's own line. Also sets rubber-band power and decides when to fire.
+      and keeps the cheapest as an offset from the driver's own line. Live traffic (SD.traffic) is weighed like a hazard that moves.
+      Also sets rubber-band power and decides when to fire.
    3. SD.aiDrive (120 Hz): pursuit steering toward the lane with feed-forward for track bend and gravity, lip guard, boost bursts,
       recovery, and roll control while airborne. No allocation in layers 2 and 3.
    Per-car state lives in car.ai. Weapons: branches on SD.items[id].kind ('homing' | 'surge' | 'shield' | 'mine' | 'shock' | 'slow' | 'direct'), reads car.warn and
@@ -29,7 +30,7 @@ const aiPilot = { name: 'AUTO', pace: 0, late: 0, wob: 0, line: .6, roof: 0, bia
 // and mercy: seconds a human is left alone by every AI weapon after being hit or shot at
 const aiLevels = [{ pow: .93, ahead: .06, behind: .015, use: .45, mercy: 25 }, { pow: .98, ahead: .035, behind: .035, use: .8, mercy: 10 }, { pow: .985, ahead: .02, behind: .05, use: 1, mercy: 4 }];
 const aiCand = new Float32Array(24), aiOm = new Uint8Array(8), aiOt = new Float32Array(8), aiOu = new Float32Array(8), aiOg = new Float32Array(8), aiOv = new Float32Array(8);
-const AI_HZ = 12, aiHt = new Float32Array(AI_HZ), aiHf = new Float32Array(AI_HZ), aiHr = new Float32Array(AI_HZ), aiHd = new Float32Array(AI_HZ), aiHs = new Float32Array(AI_HZ);
+const AI_HZ = 16, aiHt = new Float32Array(AI_HZ), aiHf = new Float32Array(AI_HZ), aiHr = new Float32Array(AI_HZ), aiHd = new Float32Array(AI_HZ), aiHs = new Float32Array(AI_HZ), aiHw = new Float32Array(AI_HZ);
 const aiU = V(), aiRt = V(), aiFw = V(), aiGhost = newCar(99); aiGhost.noFork = true; // the crest test car never turns off into an alternate route
 const aiRef = new Float64Array(1); // rubber-band reference total, in a typed slot so the write every step cannot allocate
 let aiTk = null, aiTick = 0, aiRefOn = false;
@@ -196,7 +197,17 @@ function aiPlan(c, a, i) {
   let nh = 0;
   if (hz) for (let j = 0; j < hz.length && nh < AI_HZ; j++) {
     const h = hz[j], ht = +h.th; if (ht !== ht || h.owner === c && h.age < 1 || h.age < a.react + .15) continue; const g = mod(h.s - c.s + half, len) - half; if (!(g >= -4 && g <= 14 + v * 1.4)) continue;
-    aiHt[nh] = ht; aiHs[nh] = Math.max(0, g - 4 - .3 * v) * .12; aiHf[nh] = Math.max(0, g + 4) * .26; aiHr[nh] = (h.r || 2) + 3; aiHd[nh] = aiPref(a, (i + Math.round(Math.max(g, 0) / tk.ds)) % n) - pref; nh++;
+    aiHt[nh] = ht; aiHs[nh] = Math.max(0, g - 4 - .3 * v) * .12; aiHf[nh] = Math.max(0, g + 4) * .26; aiHr[nh] = (h.r || 2) + 3; aiHw[nh] = 25; aiHd[nh] = aiPref(a, (i + Math.round(Math.max(g, 0) / tk.ds)) % n) - pref; nh++;
+  }
+  // live traffic (58-traffic.js): the same test, but against something that moves. What counts is the road we cover before we are on its
+  // bumper, not the gap now. A vehicle dead ahead that we can no longer steer round is braked for instead of rammed.
+  const tfc = SD.traffic; let jam = 0;
+  if (tfc && tfc.live) for (let j = 0, tl = tfc.list; j < tl.length && nh < AI_HZ; j++) {
+    const q = tl[j]; if (!q.on) continue; const g = mod(q.s - c.s + half, len) - half, hl = q.len / 2, cv = v - q.v; if (g < -hl - 7 || g > 320 || cv < 1 && g > hl + 14) continue;
+    const gg = Math.max(0, g - hl - 3), reach = cv > 1 ? gg * v / cv : gg > 0 ? 1e4 : 0; if (reach > 30 + v * 2.8) continue;
+    const x = Math.abs(aiDel(q.th, th, free)) * R, need = q.w / 2 + 1.7 - x; // metres we still have to move sideways to miss it
+    if (need > 0 && cv > 3 && gg / cv < .16 + Math.sqrt(need / 20)) jam = 1; // sideways grip is LAT (40 m/s2): need metres take about sqrt(need / 20) s
+    aiHt[nh] = q.th; aiHs[nh] = Math.max(0, reach - 4 - .3 * v) * .12; aiHf[nh] = Math.max(0, reach + 4) * .26; aiHr[nh] = q.w / 2 + 3.3; aiHw[nh] = 45; aiHd[nh] = aiPref(a, (i + Math.round(Math.min(reach, 300) / tk.ds)) % n) - pref; nh++;
   }
 
   // candidate lanes: evenly round the pipe or across the channel, the driver's own line, the current plan, and a pickup or speed pad if one is cheap
@@ -242,7 +253,7 @@ function aiPlan(c, a, i) {
     }
     for (let j = 0; j < nh; j++) { // a lane change sweeps a band of possible positions by the time we reach the hazard: the band has to miss it
       const tm = aiDel(t + aiHd[j], th, free) * R, am = Math.abs(tm), hx = aiDel(aiHt[j], th, free) * R * (tm < 0 ? -1 : 1), xs = Math.min(am, aiHs[j]), xf = Math.min(am, aiHf[j]);
-      const d = hx < xs ? xs - hx : hx > xf ? hx - xf : 0; if (d < aiHr[j]) cost += 25 * (1.4 - d / aiHr[j]);
+      const d = hx < xs ? xs - hx : hx > xf ? hx - xf : 0; if (d < aiHr[j]) cost += aiHw[j] * (1.4 - d / aiHr[j]);
     }
     if (cost < bestC) { bestC = cost; bestK = k; }
   }
@@ -251,6 +262,7 @@ function aiPlan(c, a, i) {
   // boxed in: ease off instead of ramming the car in front
   a.lift = 0;
   for (let j = 0; j < no; j++) if (aiOm[j] === 1 && aiOv[j] > 4 && aiOg[j] < 6.5 + aiOv[j] * .45 && Math.abs(aiDel(th, aiOt[j], free)) * R < 3.7) a.lift = aiOv[j] > 12 ? 2 : p.aggr > .75 ? 0 : 1;
+  if (jam) a.lift = 2;
 
   // pace: difficulty, personality, form, and a rubber band to the best human still racing (the pack average in attract mode)
   if (!c.human) {
@@ -274,6 +286,7 @@ function aiPlan(c, a, i) {
     else if (kd === 5) go = a.dN < 26 * 26 && a.dH > 34 * 34 || warn && c.warn < .35;
     else if (kd === 6) go = !spH && c.place > 1 && (gA < 150 || over);
     else if (kd === 7) go = !spA && gA > 6 && gA < 140 && Math.abs(aiDel(A.th, th, free)) * R < 3.5; // unguided: only with the target in its own lane
+    if (go && kd === 7 && tfc && tfc.live) for (let j = 0, tl = tfc.list; j < tl.length; j++) { const q = tl[j], g = q.on ? mod(q.s - c.s + half, len) - half : -1; if (g > 0 && g < gA && Math.abs(aiDel(q.th, th, free)) * R < q.w / 2 + 1.2) go = false; } // not into the back of a bus
     else go = warn || gA < 90 || gB < 30 || a.hold > 5;
     if (kd === 5 && warn && c.warn < .35) a.wait = 0; // no time to dither
     // never sit on an item for ever (it blocks the next pickup), but do not dump it on someone who is being spared
