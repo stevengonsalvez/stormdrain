@@ -1,7 +1,8 @@
 /* ================= weapons: pickups, seven powers, seekers, rockets, mines =================
    Everything is simulated in track space (s along, th around) on the 'step' event and drawn on 'frame' from three pooled
-   InstancedMeshes: pickup lamps, pickup docks, and one fresnel "orb" mesh that draws eel segments, fatbergs, shield bubbles,
-   flashes and shock domes. No lights, no per-frame allocation.
+   instanced meshes: pickup signs (a disc in the power's colour carrying its HUD glyph, turned to each view's camera), pickup docks,
+   and one fresnel "orb" mesh that draws eel segments, fatbergs, shield bubbles, flashes and shock domes. No lights, no per-frame allocation.
+   A pickup shows the power it gives: `id` is rolled from the spawn weights (`w` on each item) when it appears and again each time it comes back.
    Publishes: SD.pickups, SD.items, SD.wp. Car fields: item (the power the fire button uses), item2 (the one waiting behind it), shield (seconds left), warn (seconds until a seeker lands),
    lock (the car a held seeker is locked on, or null), slow (seconds of slowed time left), slowing (seconds its own slow-mo has left to run).
    Emits: 'pickup' (car, id), 'fire' (car, id), 'hit' (victim, ownerCar, kind), 'absorb' (shielded car, ownerCar, kind), 'explosion' (pos, radius, ownerCar). */
@@ -29,11 +30,22 @@ function wpPut(p, sc, r, g, b, rim) { // queue one orb for this frame
 
 /* ---------- pickups: rows across the channel, on walls and ceilings inside closed pipe ---------- */
 const wpPN = 72, wpPk = SD.pickups = []; let wpSoft = new Uint8Array(1); // wpSoft[i] = 1 where the track is about to go vertical or inverted (a loop)
-const wpLamp = new T3.InstancedMesh(new T3.OctahedronGeometry(1), new T3.MeshBasicMaterial({ color: new T3.Color(3.4, 1.7, .35) }), wpPN);
-const wpDock = new T3.InstancedMesh(new T3.RingGeometry(1.2, 1.55, 6), new T3.MeshBasicMaterial({ color: new T3.Color(.3, 2.2, 2.4), transparent: true, blending: T3.AdditiveBlending, depthWrite: false, side: T3.DoubleSide }), wpPN);
-for (const m of [wpLamp, wpDock]) { m.instanceMatrix.setUsage(T3.DynamicDrawUsage); m.frustumCulled = false; m.count = 0; scene.add(m); }
+const wpDock = new T3.InstancedMesh(new T3.RingGeometry(1.2, 1.55, 6), new T3.MeshBasicMaterial({ transparent: true, blending: T3.AdditiveBlending, depthWrite: false, side: T3.DoubleSide }), wpPN);
+wpDock.setColorAt(0, new T3.Color(0, 0, 0)); wpDock.instanceMatrix.setUsage(T3.DynamicDrawUsage); wpDock.instanceColor.setUsage(T3.DynamicDrawUsage); wpDock.frustumCulled = false; wpDock.count = 0; scene.add(wpDock);
+/* pickup signs: one camera-facing disc per pickup, in the power's colour with the power's glyph cut out of it in ink. One instanced draw.
+   The vertex shader turns the disc to whichever camera is rendering (so every split-screen view gets its own facing) and, past the distance where the
+   real disc would drop under uS.y pixels, grows it to hold that size, up to the pickup's own `big` metres across: a row reads as colours and marks from about 80 m out.
+   The glyph atlas (wpIconTex, further down, once the glyphs exist) has room for 8 powers. */
+const wpSgP = new T3.InstancedBufferAttribute(new Float32Array(wpPN * 4), 4), wpSgN = new T3.InstancedBufferAttribute(new Float32Array(wpPN * 4), 4), wpSgC = new T3.InstancedBufferAttribute(new Float32Array(wpPN * 4), 4);
+const wpSgGeo = new T3.InstancedBufferGeometry().copy(new T3.CircleGeometry(1, 32)); wpSgGeo.instanceCount = 0;
+for (const a of [wpSgP, wpSgN, wpSgC]) a.setUsage(T3.DynamicDrawUsage); wpSgGeo.setAttribute('aP', wpSgP); wpSgGeo.setAttribute('aN', wpSgN); wpSgGeo.setAttribute('aC', wpSgC);
+const wpSgMat = new T3.ShaderMaterial({ uniforms: { tI: { value: null }, uG: { value: 1 }, uS: { value: new T3.Vector3(720, 34, 2.1) } }, // uS: view height in px, smallest size in px, real diameter in metres
+  // aP: foot of the pickup on the surface + glyph cell, aN: surface normal + scale, aC: colour + the largest diameter it may grow to (set by how close its row neighbours are)
+  vertexShader: 'attribute vec4 aP; attribute vec4 aN; attribute vec4 aC; uniform vec3 uS; varying vec2 vUv; varying vec3 vC; varying float vK; void main(){ float d = max(1., -(viewMatrix * vec4(aP.xyz, 1.)).z); float r = .5 * clamp(uS.y * d * 2. / (projectionMatrix[1][1] * uS.x), uS.z, aC.w) * aN.w; vec4 mv = viewMatrix * vec4(aP.xyz + aN.xyz * (r + .2), 1.); mv.xy += position.xy * r; vUv = position.xy; vC = aC.rgb; vK = aP.w; gl_Position = projectionMatrix * mv; }',
+  fragmentShader: 'uniform sampler2D tI; uniform float uG; varying vec2 vUv; varying vec3 vC; varying float vK; void main(){ vec2 q = clamp(vUv / 1.8 + .5, 0., 1.); float a = texture2D(tI, vec2((vK + q.x) / 8., q.y)).r * step(abs(vUv.x), .9) * step(abs(vUv.y), .9); vec3 ink = vec3(.01, .014, .018); vec3 c = mix(mix(vC * uG, ink, a), ink, smoothstep(.88, .92, length(vUv))); gl_FragColor = vec4(c, 1.); }' });
+const wpSign = new T3.Mesh(wpSgGeo, wpSgMat); wpSign.frustumCulled = false; scene.add(wpSign);
 function wpPickupAt(tr, s, th, sMain) { // tr is the main track or a spur (then s is metres along the spur and sMain where that falls on the main track)
-  const f = tr.at(s, wpFr), c = Math.cos(th), sn = Math.sin(th), p = { s: sMain === undefined ? s : sMain, br: sMain === undefined ? 0 : tr.k + 1, th, on: true, t: 0, pop: 1, ph: (s * .37 + th * 1.9) % 6.283, pos: V(), base: V(), n: V(), tn: f.t.clone(), lt: V() };
+  const f = tr.at(s, wpFr), c = Math.cos(th), sn = Math.sin(th), p = { s: sMain === undefined ? s : sMain, br: sMain === undefined ? 0 : tr.k + 1, th, on: true, id: wpIds[0], k: 0, row: -1, big: 6.5, t: 0, pop: 1, ph: (s * .37 + th * 1.9) % 6.283, pos: V(), base: V(), n: V(), tn: f.t.clone(), lt: V() };
   p.n.copy(f.n).multiplyScalar(c).addScaledVector(f.b, -sn); p.lt.copy(f.n).multiplyScalar(sn).addScaledVector(f.b, c);
   tr.toWorld(s, th, 1.4, p.pos); tr.toWorld(s, th, .1, p.base); return p;
 }
@@ -46,10 +58,14 @@ function wpBuild(tr) { // deterministic per track: a row of 3 or 4 every 300 to 
     else if (kind === 0) { n = 4; th0 = -3 * PI / 4; dth = PI / 2; } // low walls and high walls
     else if (kind === 1) { n = 4; th0 = -PI / 2; dth = PI / 2; } // floor, both walls, ceiling
     else { n = 3; th0 = PI - .5; dth = .5; } // ceiling arc
-    for (let k = 0; k < n; k++) wpPk.push(wpPickupAt(tr, s, mod(th0 + k * dth + PI, 2 * PI) - PI));
+    for (let k = 0; k < n; k++) { const p = wpPickupAt(tr, s, mod(th0 + k * dth + PI, 2 * PI) - PI); p.row = r; wpPk.push(p); }
   }
   for (const sp of tr.spurs || []) { const b = sp.def.bait; if (b && wpPk.length < wpPN) wpPk.push(wpPickupAt(sp, b[0], b[1], sp.sOf(b[0]))); } // bait: one pickup inside each alternate route that asks for it
-  wpLamp.count = wpDock.count = wpPk.length;
+  // how far a sign may grow with distance: as wide as it can get before it would touch a neighbour in its row (the signs lean in towards the pipe axis as they grow)
+  for (const p of wpPk) { if (p.row < 0) continue; let D = 6.5;
+    for (; D > 2.1; D -= .2) { let ok = true; for (const q of wpPk) if (q !== p && q.row === p.row && wpA.copy(p.base).addScaledVector(p.n, D / 2).distanceTo(wpB.copy(q.base).addScaledVector(q.n, D / 2)) < D * 1.05) ok = false; if (ok) break; }
+    p.big = Math.max(D, 2.1); }
+  wpDock.count = wpSgGeo.instanceCount = wpPk.length;
   // a car hit on the way into a loop keeps enough speed to finish it: mark every sample with steep or inverted floor in the next 260 m
   const look = Math.round(260 / tr.ds); wpSoft = new Uint8Array(tr.n); let run = 0;
   for (let i = 2 * tr.n - 1; i >= 0; i--) { run = tr.N[i % tr.n].y < .35 ? look : run - 1; if (run > 0) wpSoft[i % tr.n] = 1; }
@@ -59,22 +75,23 @@ function wpCols(m, o, x, y, z, sx, sy, sz, p, h) { // write a 4x4: scaled basis 
   m[o + 8] = z.x * sz; m[o + 9] = z.y * sz; m[o + 10] = z.z * sz; m[o + 11] = 0; m[o + 12] = p.x + y.x * h; m[o + 13] = p.y + y.y * h; m[o + 14] = p.z + y.z * h; m[o + 15] = 1;
 }
 function wpDrawPickups(dt) {
-  const lm = wpLamp.instanceMatrix.array, dm = wpDock.instanceMatrix.array, t = SD.time;
+  const dm = wpDock.instanceMatrix.array, dc = wpDock.instanceColor.array, P = wpSgP.array, N = wpSgN.array, C = wpSgC.array, t = SD.time;
   for (let i = 0; i < wpPk.length; i++) {
-    const p = wpPk[i], a = t * 2.2 + p.ph, c = Math.cos(a), s = Math.sin(a); p.pop += ((p.on ? 1 : 0) - p.pop) * Math.min(1, dt * 9);
-    wpA.copy(p.tn).multiplyScalar(c).addScaledVector(p.lt, s); wpB.copy(p.tn).multiplyScalar(-s).addScaledVector(p.lt, c);
-    wpCols(lm, i * 16, wpA, p.n, wpB, .62 * p.pop, 1.05 * p.pop, .62 * p.pop, p.pos, Math.sin(t * 3 + p.ph) * .16);
+    const p = wpPk[i], col = wpTint[p.k], bob = Math.sin(t * 3 + p.ph) * .16, o = i * 4, q = i * 3, lit = 2.2 * p.pop, dim = .22 * (1 - p.pop); p.pop += ((p.on ? 1 : 0) - p.pop) * Math.min(1, dt * 9);
+    P[o] = p.base.x + p.n.x * bob; P[o + 1] = p.base.y + p.n.y * bob; P[o + 2] = p.base.z + p.n.z * bob; P[o + 3] = p.k; N[o] = p.n.x; N[o + 1] = p.n.y; N[o + 2] = p.n.z; N[o + 3] = p.pop;
+    C[o] = col.r; C[o + 1] = col.g; C[o + 2] = col.b; C[o + 3] = p.big; dc[q] = col.r * lit + dim; dc[q + 1] = col.g * lit + dim; dc[q + 2] = col.b * lit + dim; // an empty dock goes grey: it does not say what comes back
     const d = .5 + .5 * p.pop; wpCols(dm, i * 16, p.tn, p.lt, p.n, d, d, d, p.base, 0);
-    if (p.pop > .05) wpPut(wpC.copy(p.pos).addScaledVector(p.n, Math.sin(t * 3 + p.ph) * .16), 1.7 * p.pop, 1.5, .62, .1, 1);
+    if (p.pop > .05) wpPut(wpC.copy(p.pos).addScaledVector(p.n, bob), 1.75 * p.pop, col.r * 1.5, col.g * 1.5, col.b * 1.5, 1);
   }
-  wpLamp.instanceMatrix.needsUpdate = wpDock.instanceMatrix.needsUpdate = true;
+  wpDock.instanceMatrix.needsUpdate = wpDock.instanceColor.needsUpdate = wpSgP.needsUpdate = wpSgN.needsUpdate = wpSgC.needsUpdate = true;
 }
-function wpRoll(c) { // weighted by race place: the leader draws defence, the back of the field draws attack
-  const n = SD.cars.length, f = n > 1 ? (c.place - 1) / (n - 1) : .5; let sum = 0;
-  for (let i = 0; i < wpIds.length; i++) { const it = SD.items[wpIds[i]]; sum += lerp(it.lead, it.tail, f); }
-  let x = Math.random() * sum;
-  for (let i = 0; i < wpIds.length; i++) { const it = SD.items[wpIds[i]]; x -= lerp(it.lead, it.tail, f); if (x <= 0) return wpIds[i]; }
-  return wpIds[0];
+const wpW = new Float32Array(8);
+function wpRoll(p) { // which power a pickup shows next: spawn weights, minus whatever its lit neighbours in the same row already show, so a row is always a choice. Returns the index into wpIds
+  const n = wpIds.length; let sum = 0;
+  for (let i = 0; i < n; i++) { let w = SD.items[wpIds[i]].w; if (p && p.row >= 0) for (let k = 0; k < wpPk.length; k++) { const q = wpPk[k]; if (q !== p && q.on && q.row === p.row && q.k === i) w = 0; } wpW[i] = w; sum += w; }
+  let x = Math.random() * sum, k = 0; while (k < n - 1 && ((x -= wpW[k]) >= 0 || !wpW[k])) k++;
+  while (k > 0 && !wpW[k]) k--;
+  if (p) { p.k = k; p.id = wpIds[k]; } return k;
 }
 
 /* ---------- pools ---------- */
@@ -137,33 +154,34 @@ function wpBoom(pos, n, visR, hitR, owner, immune, kind) {
   SD.emit('explosion', pos, visR, owner);
 }
 
-/* ---------- the seven powers. Ids keep their working names, players only ever see `name` and `tip` ---------- */
+/* ---------- the seven powers. Ids keep their working names, players only ever see `name` and `tip`. `w` is the spawn weight: how often a pickup shows that power.
+   The two that touch the whole field (shock, slow) are the rare ones, the two that only help their holder (surge, shield) the common ones ---------- */
 const wpIds = ['eel', 'rocket', 'sluice', 'valve', 'fatberg', 'hammer', 'stasis'];
 function wpAhead(s, owner, range) { // nearest unfinished car ahead of s on the track
   const cars = SD.cars; let best = null, bg = range;
   for (let i = 0; i < cars.length; i++) { const c = cars[i]; if (c === owner || c.finished) continue; const g = wpGap(s, c.s); if (g > 0 && g < bg) { bg = g; best = c; } }
   return best;
 }
-SD.items.eel = { name: 'SEEKER', kind: 'homing', tip: 'Locks on the car ahead', lead: .4, tail: 3.5, use(c, dumb) {
+SD.items.eel = { name: 'SEEKER', kind: 'homing', tip: 'Locks on the car ahead', w: 2, use(c, dumb) {
   let e = wpEels[0]; for (let i = 0; i < wpEels.length; i++) { const x = wpEels[i]; if (!x.on) { e = x; break; } if (x.life < e.life) e = x; }
   e.on = true; e.dumb = !!dumb; e.owner = c; e.target = dumb ? null : c.lock || null; e.s = mod(c.s + 4, track.len); e.th = c.th; e.v = Math.max(c.vs + 30, dumb ? 160 : 110); e.life = dumb ? wpK.rktLife : wpK.eelLife; e.age = 0; e.seek = 0; e.ph = Math.random() * 6;
   track.toWorld(e.s, e.th, .9, e.pos); wpSfx('missile', .7, c.pos);
 } };
-SD.items.rocket = { name: 'ROCKET', kind: 'direct', tip: 'Fires straight ahead', lead: .5, tail: 3, use(c) { SD.items.eel.use(c, true); } }; // unguided: holds your lane, hits the first car in it
-SD.items.sluice = { name: 'SURGE', kind: 'surge', tip: 'Instant burst of speed', lead: 1, tail: 4, use(c) {
+SD.items.rocket = { name: 'ROCKET', kind: 'direct', tip: 'Fires straight ahead', w: 2, use(c) { SD.items.eel.use(c, true); } }; // unguided: holds your lane, hits the first car in it
+SD.items.sluice = { name: 'SURGE', kind: 'surge', tip: 'Instant burst of speed', w: 2.5, use(c) {
   c.surge = Math.max(c.surge, wpK.surge); burst(c, 40, 18, .5, 2.4, 2.8); wpFx(c.pos, c, .28, 1, 3.6, 1.6, 3.4, 4, 0); wpSfx('surge', .8, c.pos);
 } };
-SD.items.valve = { name: 'SHIELD', kind: 'shield', tip: 'Blocks the next hit', lead: 3.5, tail: 1.2, use(c) {
+SD.items.valve = { name: 'SHIELD', kind: 'shield', tip: 'Blocks the next hit', w: 2.5, use(c) {
   c.shield = wpK.shield; wpFx(c.pos, c, .25, 5.5, 2.8, 1.2, 4.2, 4.8, 2); wpSfx('shield', .7, c.pos);
 } };
-SD.items.fatberg = { name: 'MINE', kind: 'mine', tip: 'Drops behind you', lead: 4, tail: .6, use(c) {
+SD.items.fatberg = { name: 'MINE', kind: 'mine', tip: 'Drops behind you', w: 2, use(c) {
   let m = wpMines[0]; for (let i = 0; i < wpMines.length; i++) { const x = wpMines[i]; if (!x.on) { m = x; break; } if (x.age > m.age) m = x; }
   if (m.on) wpMineOff(m);
   const s = mod(c.s - 5, track.len), f = track.at(s, wpFr), ct = Math.cos(c.th), st = Math.sin(c.th);
   m.on = true; m.owner = c; m.s = s; m.th = f.A >= PI - .02 ? c.th : clamp(c.th, .06 - f.A, f.A - .06); m.age = 0; m.fuse = 0; m.ph = Math.random() * 6;
   m.n.copy(f.n).multiplyScalar(ct).addScaledVector(f.b, -st); track.toWorld(s, m.th, .75, m.pos); SD.hazards.push(m); wpSfx('mine', .6, c.pos);
 } };
-SD.items.hammer = { name: 'SHOCKWAVE', kind: 'shock', tip: 'Blasts every car near you', lead: 1.2, tail: 3, use(c) {
+SD.items.hammer = { name: 'SHOCKWAVE', kind: 'shock', tip: 'Blasts every car near you', w: 1.5, use(c) {
   const R = wpK.shock, R2 = R * R, cars = SD.cars, pos = wpC.copy(c.pos);
   wpFx(pos, null, .5, 3, R + 1, 1.6, 3.2, 4, 1); wpFx(pos, c, .22, 1.5, 5, 1.5, 3, 3.6, 0);
   let w = wpRings[0]; for (let i = 0; i < wpRings.length; i++) { const x = wpRings[i]; if (!x.on) { w = x; break; } if (x.t > w.t) w = x; }
@@ -174,7 +192,7 @@ SD.items.hammer = { name: 'SHOCKWAVE', kind: 'shock', tip: 'Blasts every car nea
   for (let i = 0; i < wpEels.length; i++) { const e = wpEels[i]; if (e.on && e.owner !== c && e.pos.distanceToSquared(pos) < R2) wpEelOff(e, true); } // and it kills incoming eels
   SD.emit('explosion', pos, R, c);
 } };
-SD.items.stasis = { name: 'SLOW-MO', kind: 'slow', tip: 'Every rival crawls', lead: .5, tail: 2.5, use(c) { // everyone else runs at half time. A shield soaks it up
+SD.items.stasis = { name: 'SLOW-MO', kind: 'slow', tip: 'Every rival crawls', w: 1, use(c) { // everyone else runs at half time. A shield soaks it up
   const cars = SD.cars; c.slowing = wpK.slow; wpFx(c.pos, null, .7, 4, 70, .5, 1, 4.2, 1); wpFx(c.pos, c, .3, 1.5, 6, .6, 1.2, 4, 0); wpSfx('shock', .6, c.pos);
   for (let i = 0; i < cars.length; i++) { const o = cars[i]; if (o === c || o.finished) continue;
     if (o.shield > 0) { o.shield = 0; wpSfx('shieldHit', .8, o.pos); wpFx(o.pos, o, .32, 2.8, 6, 1.4, 5, 5.8, 2); SD.emit('absorb', o, c, 'slow'); } else o.slow = wpK.slow; }
@@ -188,6 +206,20 @@ Object.assign(SD.items.sluice, { css: '#62f08a', glyph: `<path d="M4 6l7 6-7 6M1
 Object.assign(SD.items.valve, { css: '#35e0e6', glyph: `<path d="M12 2.5 20 5.5v6c0 4.8-3.2 8.3-8 10-4.8-1.7-8-5.2-8-10v-6z" ${wpSt}/>` }); // cyan shield
 Object.assign(SD.items.hammer, { css: '#ff6ad5', glyph: `<circle cx="12" cy="12" r="2.6" fill="currentColor"/><circle cx="12" cy="12" r="6.2" ${wpSt}/><circle cx="12" cy="12" r="10" ${wpSt} opacity=".5"/>` }); // magenta rings
 Object.assign(SD.items.stasis, { css: '#8f9bff', glyph: `<circle cx="12" cy="12" r="9" ${wpSt}/><path d="M12 7v5l3.5 2" ${wpSt}/>` }); // violet clock
+// the pickup signs wear the same marks: each glyph is drawn once, white on black, into one 128 px cell of an atlas. It reads <path> and <circle>, all the glyphs use,
+// with the defaults the HUD's svg wrapper gives them (filled, 2 unit square stroke) unless the element says otherwise, and every stroke .8 heavier so it holds up at a distance
+const wpTint = wpIds.map(id => new T3.Color(SD.items[id].css).convertSRGBToLinear());
+const wpIconTex = canvasTex(1024, 128, g => {
+  g.fillStyle = '#000'; g.fillRect(0, 0, 1024, 128); g.fillStyle = g.strokeStyle = '#fff';
+  wpIds.forEach((id, i) => {
+    g.save(); g.translate(i * 128 + 12.8, 12.8); g.scale(102.4 / 24, 102.4 / 24);
+    SD.items[id].glyph.replace(/<(path|circle)\b([^>]*)>/g, (m, tag, at) => {
+      const A = k => { const r = new RegExp('(?:^|\\s)' + k + '="([^"]*)"').exec(at); return r ? r[1] : null; }, sh = tag === 'path' ? new Path2D(A('d')) : new Path2D(); if (tag === 'circle') sh.arc(+A('cx'), +A('cy'), +A('r'), 0, 7);
+      g.globalAlpha = +(A('opacity') || 1); g.lineWidth = +(A('stroke-width') || 2) + .8; g.lineCap = A('stroke-linecap') || 'square'; g.lineJoin = A('stroke-linejoin') || 'miter';
+      if (A('fill') !== 'none') g.fill(sh); if (A('stroke') !== 'none') g.stroke(sh); return m; });
+    g.restore(); });
+});
+wpIconTex.wrapS = wpIconTex.wrapT = T3.ClampToEdgeWrapping; wpIconTex.anisotropy = 1; wpSgMat.uniforms.tI.value = wpIconTex;
 function wpUse(c) { const id = c.item, it = id && SD.items[id]; if (!it || !it.use) return false; c.item = c.item2 || null; c.item2 = null; it.use(c); SD.emit('fire', c, id); return true; } // slot 2 moves up
 
 /* ---------- simulation (120 Hz) ---------- */
@@ -228,10 +260,10 @@ SD.on('step', dt => {
     c.warn = 0;
   }
   for (let i = 0; i < wpPk.length; i++) {
-    const p = wpPk[i]; if (!p.on) { if ((p.t -= dt) <= 0) p.on = true; continue; }
+    const p = wpPk[i]; if (!p.on) { if ((p.t -= dt) <= 0) { wpRoll(p); p.on = true; } continue; } // back with a fresh power
     for (let k = 0; k < cars.length; k++) {
       const c = cars[k]; if (c.item && c.item2 || c.finished) continue; const g = wpGap(p.s, c.s); if (g > 5 || g < -5) continue;
-      if (c.pos.distanceToSquared(p.pos) < wpK.take * wpK.take) { p.on = false; p.t = wpK.respawn; const id = wpRoll(c); if (c.item) c.item2 = id; else c.item = id; wpSfx('pickup', .5, c.pos); burst(c, 12, 9, 3.2, 1.6, .3); SD.emit('pickup', c, id); break; }
+      if (c.pos.distanceToSquared(p.pos) < wpK.take * wpK.take) { p.on = false; p.t = wpK.respawn; const id = p.id, col = wpTint[p.k]; if (c.item) c.item2 = id; else c.item = id; wpSfx('pickup', .5, c.pos); burst(c, 12, 9, col.r * 3, col.g * 3, col.b * 3); SD.emit('pickup', c, id); break; } // exactly the power it showed
     }
   }
   for (let i = 0; i < wpEels.length; i++) if (wpEels[i].on) wpStepEel(wpEels[i], dt, cars);
@@ -268,11 +300,12 @@ SD.on('frame', dt => {
 /* ---------- lifecycle ---------- */
 function wpReset() { // per race: everything back in the pools, every pickup lit
   for (const e of wpEels) wpEelOff(e, false); for (const m of wpMines) if (m.on) wpMineOff(m); for (const f of wpFxs) { f.on = false; f.car = null; } for (const w of wpRings) { w.on = false; w.mesh.visible = false; }
-  for (const p of wpPk) { p.on = true; p.t = 0; p.pop = 1; }
+  for (const p of wpPk) p.on = false; for (const p of wpPk) { wpRoll(p); p.on = true; p.t = 0; p.pop = 1; }
   for (const c of SD.pool) { c.shield = 0; c.warn = 0; c.wpFire = false; c.wpImm = 0; c.wpAir = 0; c.wpKick = false; c.item = c.item2 = null; c.lock = null; c.slow = 0; c.slowing = 0; }
 }
-SD.on('track', tr => { wpBuild(tr); wpReset(); });
+SD.on('track', tr => { wpBuild(tr); wpReset(); wpSgMat.uniforms.uG.value = 1 + .12 * clamp(SD.env.bloom / .9, 0, 1); }); // a little over 1 where there is bloom to catch it, flat colour in daylight
+SD.on('view', v => { wpSgMat.uniforms.uS.value.x = v.h * (app.clientHeight || innerHeight); });
 SD.on('raceSetup', wpReset);
 SD.wp = { K: wpK, ids: wpIds, eels: wpEels, mines: wpMines, fx: wpFxs, use: wpUse, hit: wpHit,
-  give(c, id) { c.item = id || wpRoll(c); return c.item; },
+  give(c, id) { c.item = id || wpIds[wpRoll(null)]; return c.item; },
   stats() { const n = a => { let k = 0; for (const x of a) if (x.on) k++; return k; }; return { eels: n(wpEels), mines: n(wpMines), fx: n(wpFxs) + n(wpRings), pickupsOn: n(wpPk), pickups: wpPk.length, orbs: wpOrb.count, hazards: SD.hazards.filter(h => h.kind === 'mine').length }; } }; // weapon hazards only: debris from other modules shares the list
