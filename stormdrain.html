@@ -287,7 +287,7 @@ body { background: var(--ink); color: var(--mist); overflow: hidden; font-family
     <div class="m-title">
       <div class="m-grid">
         <div class="m-head">
-          <div class="m-eyebrow"><b>BUILD 0.14</b><span id="m-info">Outfall 9</span></div>
+          <div class="m-eyebrow"><b>BUILD 0.15</b><span id="m-info">Outfall 9</span></div>
           <div class="m-hazard"></div>
           <h1 class="m-word">STORMDRAIN</h1>
           <p class="m-premise">The flood tunnels under the drowned city run dry for six hours a night. Hold your speed and the ceiling is road.</p>
@@ -1426,7 +1426,7 @@ function lnPlan() {
   }
   return lnGeo = { pts, A, L, xz, sNear, yAt, hwAt, dense, cum };
 }
-const lnDef = { id: 'londonsw1', name: 'LONDON SW1', upright: true, world: 'london', ground: -45, kinds: ['street', 'bridge', 'tunnel', 'tube'], dsProcedural: false,
+const lnDef = { id: 'londonsw1', name: 'LONDON SW1', upright: true, world: 'london', ground: -45, kinds: ['street', 'bridge', 'tunnel', 'tube'], dsProcedural: false, dsMirror: 0, // dsMirror: the destruct module copies its pieces upside down about street level, like everything else on a mirrored street
   // sections: 0 Piccadilly, 1 Pall Mall, 2 Trafalgar, 3 Whitehall, 4 Parliament Sq, 5 Westminster Br, 6 South Bank, 7 Waterloo Br, 8 underpass, 9 Strand, 10 gallery, 11 Haymarket
   pads: [[0, 300, .055], [3, 200, -.06], [3, 260, .06], [5, 250, 0], [8, 110, PI / 2, 3, 60, PI / 2], [8, 140, -PI / 2, 3, 60, -PI / 2], [9, 40, .05], [11, 120, -.05]], // none on the Strand inside 160 m of the leap fork: a surge there would outrun the route
   routes: [{ name: 'WATERLOO TUBE', note: 'Under the river · tight', kind: 'pipe', a: 2512, tha: -.055, ma: .03, b: 3300, thb: -1, mb: .4, need: 40,
@@ -1625,8 +1625,13 @@ function lnWorld(track) {
   const stone = (x, y0, y1, z, sx, sz, rot, col) => slab(st, x, yG + y0, yG + y1, z, sx, sz, rot, col), cone = (x, y0, y1, z, r, col) => rod(cn, va.set(x, yG + y0, z), vb.set(x, yG + y1, z), r, col);
   const tower = (x, z, w, h, col, spire, sc) => { stone(x, 0, h, z, w, w, 0, col); if (spire) cone(x, h, h + spire, z, w * .62, sc === undefined ? col : sc); };
 
-  /* ---- street furniture the destruct module may bring down: builders' hoist towers on the pavement, nothing else on this track falls ---- */
-  def.landmarks = [[150, 1], [1300, -1], [2250, 1], [3600, 1], [4420, -1]].map(e => { const i = fr(iOf(e[0])); at(i, e[1], lipB[i] + 7.5, 0, va); keep.push([va.x, va.z, 13]); return { kind: 'scaffold', pos: va.clone(), s: i * ds, h: 19 }; });
+  /* ---- street furniture the destruct module builds and may bring down; nothing else on this track falls. Scaffolding on building fronts (the
+     facade stays behind it), sign and roadworks gantries over the road, bus shelters; the call boxes join the list in the kerbside loop below.
+     Rows are [kind, s, side (1 right, -1 left, 0 over the road), metres outside the kerb, height, showpiece]. All clear of the grid, the Cenotaph,
+     both route forks and merges and the underpass; the gantries stand midway between street lamps. ---- */
+  def.landmarks = [['scaffold', 150, 1, 5, 19], ['shelter', 560, -1, 4.7], ['gantry', 767.5, 0], ['scaffold', 1300, -1, 5, 19], ['roadworks', 2167.5, 0], ['scaffold', 2275, 1, 5, 19], ['shelter', 2400, -1, 4.7],
+    ['scaffold', 3600, 1, 5, 19], ['gantry', 4092.5, 0], ['shelter', 4330, 1, 4.7], ['scaffold', 4420, -1, 5, 19, true]].map(e => { const i = fr(iOf(e[1])); if (e[2]) at(i, e[2], lipB[i] + e[3], 0, va); else va.copy(P[i]).setY(yG);
+      return { kind: e[0], pos: va.clone(), s: i * ds, h: e[4], show: !!e[5] }; });
 
   /* ---- Piccadilly Circus: nine curved screens on the outside of the turn, the fountain and its winged archer on the island ---- */
   const scP = [], scU = [];
@@ -1756,7 +1761,7 @@ function lnWorld(track) {
   for (let s = 90, q = 0; s < len - 60; s += 97 + (q % 3) * 31, q++) { const i = fr(iOf(s)), sg = q % 2 ? -1 : 1; if (walled(i) || isWet(i) || kind[i] !== K_STREET) continue; const rot = rotOf(i), ey = edgeY(i), x = P[i].x + bh.x * sg * (lipB[i] + 1.65), z = P[i].z + bh.z * sg * (lipB[i] + 1.65); if (spurOpen(x, z, 3)) continue;
     if (q % 3 === 0) { slab(st, x, ey + .35, ey + 4.5, z, 2.5, 10.6, rot, L_RED); for (const y of [1.5, 3.2]) glo(x, ey + y, ey + y + .75, z, 2.56, 9.6, rot, G_DIM, 1); glo(x - th2.x * 5.32, ey + 2.5, ey + 2.9, z - th2.z * 5.32, 1.6, .06, rot, G_AMBER, 1); }
     else if (q % 3 === 1) { slab(st, x, ey + .3, ey + 1.25, z, 1.8, 4.5, rot, L_CAB); slab(st, x, ey + 1.25, ey + 1.8, z - th2.x * 0, 1.7, 2.5, rot, L_CAB); glo(x, ey + 1.8, ey + 1.95, z, .45, .2, rot, G_AMBER, 1); for (const e of [-1, 1]) glo(x - th2.x * 2.26 + bh.x * e * .7, ey + .8, ey + .95, z - th2.z * 2.26 + bh.z * e * .7, .3, .06, rot, G_RED, 1); }
-    else { slab(st, x, ey, ey + 2.5, z, .95, .95, rot, L_RED); glo(x, ey + 1, ey + 2.1, z, .99, .7, rot, G_DIM, 1); } }
+    else def.landmarks.push({ kind: 'phonebox', pos: va.set(x, ey, z).clone(), s: i * ds, h: 2.5 }); } // call boxes are the destruct module's to draw: a blast can throw one into the road
 
   /* ---- a jump: black cabs side by side across the gap, and a wall closing each lip of the ramp ---- */
   for (const sp of track.spurs) for (const g of sp.def.gaps || []) { track.lnLeap = { k: track.spurs.indexOf(sp) + 1, u0: g[0], u1: g[1] + 3, y: yG + 1.5 }; // a car that drops this low inside the gap has hit the rank: see the step handler
@@ -3109,11 +3114,14 @@ SD.wp = { K: wpK, ids: wpIds, eels: wpEels, mines: wpMines, fx: wpFxs, use: wpUs
    (X across it for spans), Y up, Z along the track. Local y = 0 is the channel lip.
    A track def may hand over `landmarks` [{kind, pos, s, h}]: those are rebuilt here as collapsible structures standing
    on their own ground (control tower, airliner tail, hangar, or a plain tower for any other kind), and the procedural
-   ones only top the count up. In daylight (SD.env.rain === 0) lamps and windows drop below 1.0 and dust turns to sand. */
+   ones only top the count up. In daylight (SD.env.rain === 0) lamps and windows drop below 1.0 and dust turns to sand.
+   Street furniture (landmark kinds scaffold, gantry, roadworks, shelter, phonebox) is for flat walled roads: it stands on the
+   pavement or over the carriageway, never in the grid, a tunnel, a route mouth or merge, or beside a traffic island, and where
+   the def sets dsMirror its pieces are copied upside down under the wet road like the rest of the street. */
 const dsWATER = -70, dsGRAV = 30, dsNRUB = 150, dsNDUST = 260;
-const dsPAL = { conc: new T3.Color(2.0, 2.3, 2.4), pale: new T3.Color(2.7, 2.9, 2.95), dark: new T3.Color(.8, .95, 1.05), steel: new T3.Color(1.5, 1.8, 1.95), rust: new T3.Color(3.6, 1.5, .65), teal: new T3.Color(.6, 2.1, 2.2), haz: new T3.Color(4.2, 2.9, .5), alu: new T3.Color(3.5, 3.65, 3.75), sand: new T3.Color(3.3, 2.85, 2.2) };
+const dsPAL = { conc: new T3.Color(2.0, 2.3, 2.4), pale: new T3.Color(2.7, 2.9, 2.95), dark: new T3.Color(.8, .95, 1.05), steel: new T3.Color(1.5, 1.8, 1.95), rust: new T3.Color(3.6, 1.5, .65), teal: new T3.Color(.6, 2.1, 2.2), haz: new T3.Color(4.2, 2.9, .5), alu: new T3.Color(3.5, 3.65, 3.75), wood: new T3.Color(4.6, 2.9, 1.3), net: new T3.Color(.75, 2.1, 1.25), zinc: new T3.Color(2.2, 2.45, 2.6), red: new T3.Color(3.4, .32, .28), sign: new T3.Color(.22, .7, 1.9), sand: new T3.Color(3.3, 2.85, 2.2) };
 const dsDAYGLASS = new T3.Color(.13, .2, .28), dsDAYPAINT = new T3.Color(.95, .2, .1); // daylight stand-ins for lamps: nothing but fire stays above 1.0
-const dsHOT = { so: new T3.Color(3.2, 1.5, .3), cy: new T3.Color(.3, 2.6, 2.8), al: new T3.Color(3.6, .55, .35), wh: new T3.Color(2.1, 2.5, 2.6) };
+const dsHOT = { so: new T3.Color(3.2, 1.5, .3), cy: new T3.Color(.3, 2.6, 2.8), al: new T3.Color(3.6, .55, .35), wh: new T3.Color(2.1, 2.5, 2.6), am: new T3.Color(3.2, 1.9, .2), gr: new T3.Color(.35, 2.8, .7) };
 const dsQI = new T3.Quaternion(), dsQa = new T3.Quaternion(), dsMa = new T3.Matrix4(), dsMb = new T3.Matrix4(), dsNone = new T3.Matrix4().makeScale(0, 0, 0);
 const dsA = V(), dsB = V(), dsE = V(), dsF = V(), dsUnit = V(1, 1, 1), dsUp = V(0, 1, 0), dsLoc = {}, dsCol = new T3.Color(), dsIvL = new Float32Array(40), dsIvH = new Float32Array(40);
 const dsLit = new T3.MeshStandardMaterial({ map: concrete, roughness: .6, metalness: .25 }), dsGlowMat = new T3.MeshBasicMaterial();
@@ -3203,6 +3211,7 @@ function dsBuild(tr) {
   dsSeed = 1 + Math.round(tr.len * 13) % 90001;
   const def = tr.def || {}, floor = isFinite(def.ground) ? def.ground : isFinite(tr.water) ? tr.water : dsWATER, P = dsPAL, H = dsHOT; // what the structures stand in: desert ground or flood water
   const D = { structs: [], bodies: [], rub: [], rubNext: 0, live: [], haz: [], cnt: [0, 0, 0], pulse: [], mesh: [], group: new T3.Group(), targets: [], floor, show: null, scripted: false, dirty: false };
+  const mirY = isFinite(def.dsMirror) ? +def.dsMirror : null; // wet street: everything standing on it is drawn a second time upside down about this height
   const QX = new T3.Quaternion().setFromAxisAngle(V(0, 0, 1), -PI / 2), QZ = new T3.Quaternion().setFromAxisAngle(V(1, 0, 0), PI / 2);
   let S = null, cur = null;
   const site = (cd, gapOut, lean) => { // structure frame at track sample i: beside the channel (side +-1) or centred over it (side 0)
@@ -3221,20 +3230,20 @@ function dsBuild(tr) {
     const lipLat = Math.abs(tr.surf(i, Math.min(A, PI / 2), 0, V()).sub(tr.P[i]).dot(bx));
     return { p, i, bx, az, rel, off, A, lipLat, side: off < 0 ? -1 : 1, over: Math.abs(off) < lipLat + 2 };
   };
-  const siteAt = (lm, type, halfW) => { // frame for a landmark beside the track: base on the ground at lm.pos, local x = 0 at its channel-side edge
-    const g = lmGeo(lm), inner = Math.max(Math.abs(g.off) - halfW, g.lipLat + 4); // never closer than 4 m to the lip
+  const siteAt = (lm, type, halfW, gap, snap) => { // frame for a landmark beside the track: base on the ground at lm.pos, local x = 0 at its channel-side edge
+    const g = lmGeo(lm), inner = snap ? g.lipLat + gap : Math.max(Math.abs(g.off) - halfW, g.lipLat + (gap || 4)); // never closer than gap (4 m) to the lip; snap puts it exactly there
     const X = g.bx.clone().multiplyScalar(g.side), Z = V().crossVectors(X, dsUp), O = tr.P[g.i].clone().addScaledVector(X, inner).addScaledVector(g.az, clamp(g.rel.dot(g.az), -30, 30)); O.y = g.p.y;
     const M = new T3.Matrix4().makeBasis(X, dsUp, Z); M.setPosition(O);
     mkS(type, g.i, g.side, M, Z, 3, g.p.y - .5); S.lm = true; S.cx = halfW; S.far = inner - g.lipLat; S.reach = inner; return S;
   };
   const mkS = (type, i, side, M, Z, depth, flr) => { // the structure record. M must already carry its position.
     const A = tr.A[i], q = new T3.Quaternion().setFromRotationMatrix(M), inv = M.clone().invert();
-    S = { type, i, s: i * tr.ds, side, A, M, q, depth, half: 0, lips: { '1': tr.surf(i, A, 0, V()).applyMatrix4(inv), '-1': tr.surf(i, -A, 0, V()).applyMatrix4(inv) }, floor: flr, lm: false, ghost: false, far: 4, reach: 18, aim: 0, aimS: i * tr.ds, aimA: A,
+    S = { type, i, s: i * tr.ds, side, A, M, q, depth, half: 0, lips: { '1': tr.surf(i, A, 0, V()).applyMatrix4(inv), '-1': tr.surf(i, -A, 0, V()).applyMatrix4(inv) }, floor: flr, lm: false, ghost: false, mir: null, keepMax: 3, bigMax: -1, shard: false, aimW: 1.5, pick: false, far: 4, reach: 18, aim: 0, aimS: i * tr.ds, aimA: A,
       bodies: [], st: 0, ang: 0, om: 0, k: 1, lean: .12, left: 0, kept: 0, bigs: 0, t: 0, rum: 0, arm: true, top: 40, cx: 0, legX: 0, legTop: 0, pivot: V(), axis: V(), zAxis: Z.clone(), weak: null, target: null, probes: [], show: false };
     D.structs.push(S); return S;
   };
   const body = (cx, cy, cz, hx, hy, hz, flag) => { cur = dsMkBody(S, cx, cy, cz, hx, hy, hz); cur.fixed = flag === 1; cur.keep = flag === 2; cur.i = S.i; S.bodies.push(cur); D.bodies.push(cur); return cur; };
-  const part = (kind, x, y, z, sx, sy, sz, col, q, k) => { const p = { kind, idx: D.cnt[kind]++, col, k: k || 1, fire: false, lm: new T3.Matrix4().compose(V(x - cur.c.x, y - cur.c.y, z - cur.c.z), q || dsQI, V(sx, sy, sz)) }; cur.parts.push(p); return p; };
+  const part = (kind, x, y, z, sx, sy, sz, col, q, k) => { const p = { kind, idx: D.cnt[kind]++, mi: S.mir === null ? -1 : D.cnt[kind]++, col, k: k || 1, fire: false, lm: new T3.Matrix4().compose(V(x - cur.c.x, y - cur.c.y, z - cur.c.z), q || dsQI, V(sx, sy, sz)) }; cur.parts.push(p); return p; };
   const box = (x, y, z, sx, sy, sz, col) => part(0, x, y, z, sx, sy, sz, col);
   const cyl = (x, y, z, r, len, ax, col) => part(1, x, y, z, r, len, r, col, ax === 0 ? QX : ax === 2 ? QZ : dsQI); // ax: 0 along X, 1 upright, 2 along Z
   const glo = (x, y, z, sx, sy, sz, col, k) => part(2, x, y, z, sx, sy, sz, col, null, k);
@@ -3453,6 +3462,61 @@ function dsBuild(tr) {
       }
       brace(sgn * (X - .9), 9, 0, sgn); done(top + 4, 0, eave, 0);
     },
+    scaffold(lm) { // street: tube scaffolding up a building front. Boarded lifts, netting on some bays, hoarding along the pavement. Topples into the road in frames.
+      const h = clamp(+lm.h || 19, 9, 32), secs = Math.max(2, Math.round(h / 6.3)), lh = h / secs / 2, bays = clamp(Math.round((+lm.w || 24) / 4.8), 2, 8), bl = 4.8, Ln = bays * bl, Dp = 2.6;
+      siteAt(lm, 'scaffold', Dp / 2, 3.6, true); S.mir = mirY; S.keepMax = 5; S.bigMax = 0; S.shard = true; // the back standards stand 6.2 m outside the kerb, against a facade on the 6.5 m building line
+      for (let j = 0; j < bays; j++) for (let v = 0; v < secs; v++) {
+        const z = -Ln / 2 + (j + .5) * bl, y0 = v * 2 * lh, yc = y0 + lh, last = j === bays - 1, dg = j % 2 ? -1 : 1, hsh = (j * 7 + v * 13 + S.i) % 5; body(Dp / 2, yc, z, Dp / 2, lh, bl / 2, 2);
+        for (const d of [1, 2]) { const y = y0 + d * lh; box(Dp / 2, y - .06, z, Dp - .3, .12, bl - .1, P.wood); for (const x of [.1, Dp - .1]) box(x, y - .2, z, .14, .14, bl, P.zinc); box(.06, y + .2, z, .06, .32, bl - .2, P.haz); box(.1, y + 1.05, z, .1, .1, bl, P.zinc); box(Dp / 2, y - .2, z - bl / 2 + .1, Dp, .12, .12, P.zinc); }
+        for (const x of [.1, Dp - .1]) { box(x, yc, z - bl / 2 + .1, .2, 2 * lh, .2, P.zinc); if (last) box(x, yc, z + bl / 2 - .1, .2, 2 * lh, .2, P.zinc); }
+        beam(.1, y0 + .2, z + dg * (bl / 2 - .2), .1, y0 + 2 * lh - .3, z - dg * (bl / 2 - .2), .13, P.zinc);
+        if (!v) { box(-.08, 1.25, z, .1, 2.5, bl - .06, j % 2 ? P.sign : P.dark); glo(-.15, 2.25, z, .05, .2, bl - .6, H.am, .45); if (!j || last) pulse(glo(-.1, 2.85, z + (j ? 1 : -1) * (bl / 2 - .25), .4, .4, .4, H.al), 2); }
+        else if (hsh < 3) box(-.04, yc, z, .05, 2 * lh - .3, bl - .25, hsh ? P.net : P.pale);
+        if (hsh === 4 || (v === secs - 1 && !(j % 2))) glo(.32, y0 + 2 * lh - .75, z, .3, .3, 1, H.wh, .9);
+      }
+      done(h + 1.1, 0, Math.min(8, h * .45), 0); S.aim = 0; S.k = .8; for (const b of S.bodies) b.brk = .3 + dsRnd() * .25; // a plain, slow topple that holds together most of the way down: it lays itself across the lanes on its own side, the far kerb stays the way round
+    },
+    sgantry(lm) { // street: sign gantry (or a roadworks portal) over the carriageway, a leg on each pavement. Comes down across every lane.
+      const g = lmGeo(lm), rw = lm.kind === 'roadworks'; site({ i: g.i, side: 0, type: 'sgantry' }, 0); S.lm = true; S.mir = mirY; S.floor = S.M.elements[13] - .5; S.lean = .2; S.keepMax = 4; S.bigMax = 0; S.shard = true;
+      const X = S.legX = S.half + 3.9, y1 = 10.4, bh = rw ? 1.4 : 1.9, L = 2 * X + 1.6, ns = 6, sl = L / ns, cA = rw ? P.haz : P.zinc, zf = 1.2; S.legTop = y1;
+      for (const sg of [-1, 1]) for (const lv of [0, 1]) {
+        const y0 = lv * y1 / 2; body(sg * X, y0 + y1 / 4, 0, .5, y1 / 4, 1.5).leg = sg; for (const sz of [-1, 1]) box(sg * X, y0 + y1 / 4, sz * 1.1, .34, y1 / 2, .34, cA);
+        beam(sg * X, y0 + .2, lv ? 1.1 : -1.1, sg * X, y0 + y1 / 2 - .2, lv ? -1.1 : 1.1, .2, cA); box(sg * X, y0 + y1 / 2 - .15, 0, .3, .3, 2.5, cA);
+        if (!lv) { box(sg * X, .45, 0, 1.5, .9, 3.4, P.conc); for (const q of [-1, 0, 1]) glo(sg * (X - .78), .5, q * 1.05, .06, .5, .55, q ? H.wh : H.al, .5); pulse(glo(sg * X, 1.25, zf + .5, .32, .32, .32, H.am), 2); }
+      }
+      for (let k = 0; k < ns; k++) {
+        const x = -L / 2 + (k + .5) * sl, cy = y1 + bh / 2; body(x, cy, 0, sl / 2, bh / 2 + .1, 1.2, 2);
+        for (const sz of [-1, 1]) { for (const yy of [y1, y1 + bh]) box(x, yy, sz * .95, sl, .26, .26, cA); beam(x - sl / 2 + .1, y1, sz * .95, x + sl / 2 - .1, y1 + bh, sz * .95, .16, cA); }
+        box(x - sl / 2 + .15, cy, 0, .2, bh, 2.1, cA); if (k === ns - 1) box(x + sl / 2 - .15, cy, 0, .2, bh, 2.1, cA);
+        if (!k || k === ns - 1) continue; // the four middle sections hang over the lanes
+        if (rw) { // roadworks: red and white boards, a lane-closed cross, amber beacons
+          for (let q = -2; q <= 2; q++) { if (q & 1) box(x + q * 1.05, cy, zf, 1.05, 1.1, .1, P.red); else glo(x + q * 1.05, cy, zf, 1.05, 1.1, .1, H.wh, .32); }
+          if (k % 2) { box(x, y1 - .85, zf - .2, 1.5, 1.5, .25, P.dark); for (const e of [-1, 1]) beam(x - .5, y1 - .85 - e * .5, zf, x + .5, y1 - .85 + e * .5, zf, .2, H.al, 2); }
+          pulse(glo(x + sl * .3, y1 + bh + .35, zf - .2, .4, .4, .4, H.am), 2, k * 1.7);
+        } else { // signs: a board per lane with a lane arrow, a route patch and two bars of lettering, all abstract
+          const sy = cy + .9; box(x, sy, zf, sl - .9, 3.5, .14, P.sign); glo(x, sy + 1.68, zf + .02, sl - 1, .1, .14, H.wh, .5); glo(x, sy - 1.68, zf + .02, sl - 1, .1, .14, H.wh, .5);
+          glo(x - sl * .22, sy + 1.05, zf + .08, 1.1, .55, .05, k % 2 ? H.am : H.gr, .55); glo(x + .5, sy + 1.15, zf + .08, 2.3, .22, .05, H.wh, .7); glo(x + .2, sy + .7, zf + .08, 1.7, .22, .05, H.wh, .7);
+          glo(x, sy - .35, zf + .08, .3, 1.3, .05, H.wh, .9); for (const e of [-1, 1]) beam(x, sy - 1.3, zf + .08, x + e * .7, sy - .6, zf + .08, .26, H.wh, 2);
+          box(x, y1 - .7, zf - .2, 1.1, 1.1, .25, P.dark); if (k === 2) for (const e of [-1, 1]) beam(x - .32, y1 - .7 - e * .32, zf, x + .32, y1 - .7 + e * .32, zf, .16, H.al, 2); else { glo(x, y1 - .6, zf, .16, .55, .05, H.gr); for (const e of [-1, 1]) beam(x, y1 - 1.02, zf, x + e * .3, y1 - .72, zf, .16, H.gr, 2); }
+        }
+      }
+      done(y1 + bh + (rw ? .6 : 2.7), 0, y1, 0);
+    },
+    shelter(lm) { // street: bus shelter on the pavement. Glazed back, lit soffit and end panel, a stop flag on a pole. Its pieces are small: drag only.
+      const W = 1.6, Ln = 4.6; siteAt(lm, 'shelter', W / 2, 1); S.mir = mirY;
+      for (const sz of [-1, 1]) {
+        const z = sz * Ln / 4; body(W / 2, 1.4, z, W / 2, 1.4, Ln / 4); box(W / 2 - .15, 2.7, z, W + .5, .1, Ln / 2, P.dark); glo(W / 2 - .15, 2.62, z, W, .05, Ln / 2 - .3, H.wh, .5);
+        for (const x of [.1, W - .1]) box(x, 1.33, z + sz * (Ln / 4 - .08), .09, 2.66, .09, P.dark); glo(W - .06, 1.5, z, .04, 1.9, Ln / 2 - .2, H.cy, .05); box(W - .4, .5, z, .42, .08, Ln / 2 - .4, P.red);
+      }
+      body(W / 2, 1.35, Ln / 2 + .12, W / 2, 1.1, .12); box(W / 2, 1.35, Ln / 2 + .12, W - .2, 2.2, .14, P.dark); for (const sz of [-1, 1]) glo(W / 2, 1.4, Ln / 2 + .12 + sz * .08, W - .45, 1.75, .03, H.wh, .65);
+      body(.2, 1.7, -Ln / 2 - .9, .3, 1.7, .3); box(.2, 1.6, -Ln / 2 - .9, .1, 3.2, .1, P.dark); glo(.2, 3.05, -Ln / 2 - .9, .06, .5, .6, H.am, .9);
+      done(3.4, 0, 1.6, 0); S.aim = .9; S.aimW = .7; S.target.r = 3; // too low to fall into the road: a blast throws the pieces there
+    },
+    phonebox(lm) { // street: a red call box, lit from inside. One piece: a blast throws it into the road, where it only drags.
+      siteAt(lm, 'phonebox', .48, 1); S.mir = mirY; body(.48, 1.25, 0, .48, 1.25, .48); box(.48, 1.2, 0, .95, 2.4, .95, P.red); box(.48, 2.46, 0, 1.02, .12, 1.02, P.red);
+      for (const a of [0, 1, 2, 3]) { const dx = [1, -1, 0, 0][a], dz = [0, 0, 1, -1][a]; glo(.48 + dx * .48, 1.3, dz * .48, dz ? .7 : .03, 1.5, dx ? .7 : .03, H.wh, .32); glo(.48 + dx * .49, 2.22, dz * .49, dz ? .8 : .03, .16, dx ? .8 : .03, H.wh, .8); }
+      done(2.6, 0, 1.3, 0); S.aim = 1; S.aimW = .7; S.target.r = 2;
+    },
     generic(lm) { // landmark of a kind this module does not know: a plain service tower of the stated height
       const h = clamp(+lm.h || 36, 16, 90), W = 7, cx = 4.5, capY = h - 8; siteAt(lm, 'generic', cx); const tiers = Math.max(2, Math.round(capY / 6)), th = capY / tiers;
       body(cx, -1.5, 0, 5, 1.5, 5, 1); box(cx, -1.5, 0, 10, 3, 10, P.conc);
@@ -3463,30 +3527,43 @@ function dsBuild(tr) {
     },
   };
   // landmarks handed over by the track come first and the tallest becomes the showpiece; procedural structures then make the count up
-  const src = Array.isArray(tr.landmarks) ? tr.landmarks : def.landmarks, lms = Array.isArray(src) ? src.filter(l => l && l.pos && isFinite(dsLmPos(l).lengthSq())).slice(0, 16) : [];
-  const kinds = new Map([['tower', 'ctower'], ['tailfin', 'tailfin'], ['hangar', 'hangar'], ['watertower', 'wtower']]);
+  const src = Array.isArray(tr.landmarks) ? tr.landmarks : def.landmarks, lms = Array.isArray(src) ? src.filter(l => l && l.pos && isFinite(dsLmPos(l).lengthSq())).slice(0, 40) : [];
+  const kinds = new Map([['tower', 'ctower'], ['tailfin', 'tailfin'], ['hangar', 'hangar'], ['watertower', 'wtower'], ['scaffold', 'scaffold'], ['gantry', 'sgantry'], ['roadworks', 'sgantry'], ['shelter', 'shelter'], ['phonebox', 'phonebox']]);
+  const street = new Set(['scaffold', 'sgantry', 'shelter', 'phonebox']), isles = SD.hazards.filter(h => h && h.kind !== 'debris' && h.kind !== 'mine' && isFinite(h.s)).map(h => h.s); // obstacles the track itself published: a traffic island
+  const streetOK = i => { // street furniture keeps out of the grid, tunnels and their mouths, route forks and merges, and away from islands
+    const s = i * tr.ds, gap = a => Math.abs(mod(s - a + tr.len / 2, tr.len) - tr.len / 2); if (s < 100 || s > tr.len - 70 || isles.some(a => gap(a) < 60)) return false;
+    for (const sp of tr.spurs || []) if (gap(sp.a) < 60 || gap(sp.b) < 60) return false;
+    for (let d = -12; d <= 12; d += 4) if (tr.A[mod(i + d, tr.n)] > .5) return false; return true; };
   for (const lm of lms) {
-    const g = lmGeo(lm); let ty = kinds.get(lm.kind) || 'generic';
+    const g = lmGeo(lm); let ty = kinds.get(lm.kind) || 'generic'; if (street.has(ty) && !streetOK(g.i)) continue;
     if (g.over && ty === 'tailfin' && g.A >= 2) ty = 'rooffin'; else if (g.over && ty === 'hangar' && g.A < 1.6 && tr.N[g.i].y > .95) ty = 'shed'; // standing on the track itself: fin on the hull roof, hangar astride the channel
-    types[ty](lm); S.ghost = def.dsGhost === true || lm.ghost === true; S.target.kind = lm.kind || 'tower'; }
-  if (lms.length) { let tall = D.structs[0]; for (const st of D.structs) if (st.top > tall.top) tall = st; tall.show = true; tall.target.r = 20; D.show = tall; }
+    types[ty](lm); S.ghost = def.dsGhost === true || lm.ghost === true; S.pick = lm.show === true; S.target.kind = lm.kind || 'tower'; }
+  if (D.structs.length) { let tall = D.structs[0]; for (const st of D.structs) if (st.pick ? !tall.pick : !tall.pick && (st.top > tall.top + .01 || (st.top > tall.top - .01 && st.s > tall.s))) tall = st; tall.show = true; tall.target.r = Math.max(tall.target.r, 20); D.show = tall; } // the showpiece: the one the def marks `show`, else the tallest (of equals, the last before the finish: one just past the line would give the final-lap leader no warning)
   const fill = !lms.length ? undefined : def.dsProcedural === false ? 0 : Math.max(0, 8 - lms.length);
   if (fill !== 0) for (const cd of dsPlan(tr, floor, { show: !lms.length, want: fill, avoid: D.structs.map(st => st.i) })) types[cd.type](cd);
 
   // rubble pool: single lit boxes, sized and coloured when a body shatters
-  S = null; for (let k = 0; k < dsNRUB; k++) { const b = dsMkBody(null, 0, 0, 0, 1, 1, 1); b.rub = true; b.st = 6; b.parts.push({ kind: 0, idx: D.cnt[0]++, col: new T3.Color(), k: 1, lm: new T3.Matrix4() }); D.rub.push(b); }
+  S = null; for (let k = 0; k < dsNRUB; k++) { const b = dsMkBody(null, 0, 0, 0, 1, 1, 1); b.rub = true; b.st = 6; b.parts.push({ kind: 0, idx: D.cnt[0]++, mi: -1, col: new T3.Color(), k: 1, lm: new T3.Matrix4() }); D.rub.push(b); }
   D.mesh = [new T3.InstancedMesh(dsBoxG, dsLit, Math.max(1, D.cnt[0])), new T3.InstancedMesh(dsCylG, dsLit, Math.max(1, D.cnt[1])), new T3.InstancedMesh(dsBoxG, dsGlowMat, Math.max(1, D.cnt[2]))];
   for (const m of D.mesh) { m.frustumCulled = false; m.instanceMatrix.setUsage(T3.DynamicDrawUsage); m.setMatrixAt(0, dsNone); m.setColorAt(0, dsCol.setRGB(0, 0, 0)); D.group.add(m); }
   return D;
 }
 
 /* ---------- instance writes ---------- */
-function dsWrite(D, b) { dsMa.compose(b.pos, b.q, dsUnit); for (const p of b.parts) { dsMb.multiplyMatrices(dsMa, p.lm); D.mesh[p.kind].setMatrixAt(p.idx, dsMb); } D.dirty = true; }
-function dsHide(D, b) { for (const p of b.parts) D.mesh[p.kind].setMatrixAt(p.idx, dsNone); D.dirty = true; }
+function dsWrite(D, b) {
+  dsMa.compose(b.pos, b.q, dsUnit); D.dirty = true;
+  for (const p of b.parts) {
+    const m = D.mesh[p.kind], e = dsMb.multiplyMatrices(dsMa, p.lm).elements; m.setMatrixAt(p.idx, dsMb); if (p.mi < 0) continue;
+    if (b.st === 5) { m.setMatrixAt(p.mi, dsNone); continue; } // a piece sinking into the road has no reflection left
+    e[1] = -e[1]; e[9] = -e[9]; e[4] = -e[4]; e[6] = -e[6]; e[13] = 2 * b.S.mir - e[13]; m.setMatrixAt(p.mi, dsMb); // the same box mirrored in the wet road: flip Y in the world and in the box
+  }
+}
+function dsHide(D, b) { for (const p of b.parts) { D.mesh[p.kind].setMatrixAt(p.idx, dsNone); if (p.mi >= 0) D.mesh[p.kind].setMatrixAt(p.mi, dsNone); } D.dirty = true; }
+function dsInk(D, p, col) { const m = D.mesh[p.kind]; m.setColorAt(p.idx, col); if (p.mi >= 0) m.setColorAt(p.mi, col); }
 function dsTint(p, lf) { // colour of a glow part at light factor lf: HDR lamp at night, glass or paint under the sun (fire always burns)
   return dsDay && !p.fire ? dsCol.copy(p.col === dsHOT.al ? dsDAYPAINT : dsDAYGLASS).multiplyScalar(Math.min(1, .6 + .5 * p.k) * (.55 + .45 * Math.min(1, lf))) : dsCol.copy(p.col).multiplyScalar(p.k * lf);
 }
-function dsGlow(D, b, lf) { for (const p of b.parts) if (p.kind === 2) D.mesh[2].setColorAt(p.idx, dsTint(p, lf)); }
+function dsGlow(D, b, lf) { for (const p of b.parts) if (p.kind === 2) dsInk(D, p, dsTint(p, lf)); }
 function dsPose(b) { const S = b.S; dsQa.setFromAxisAngle(S.axis, S.ang); b.pos.copy(b.rest).sub(S.pivot).applyQuaternion(dsQa).add(S.pivot); b.q.copy(dsQa).multiply(S.q); }
 function dsUnhaz(D, b) {
   const H = SD.hazards, k = H.indexOf(b.hz), j = D.haz.indexOf(b);
@@ -3495,7 +3572,7 @@ function dsUnhaz(D, b) {
 function dsGone(D, b) { dsUnhaz(D, b); b.st = 6; dsHide(D, b); }
 function dsRestore(D, S) { // put one structure back together
   S.st = 0; S.ang = S.om = S.t = 0; S.left = S.kept = S.bigs = 0; S.arm = true; S.target.alive = true;
-  for (const b of S.bodies) { if (b.hz) dsUnhaz(D, b); b.st = 0; b.n = 0; b.fl = 0; b.pos.copy(b.rest); b.q.copy(S.q); if (S.ghost) dsHide(D, b); else dsWrite(D, b); dsGlow(D, b, 1); for (const p of b.parts) if (p.kind < 2) D.mesh[p.kind].setColorAt(p.idx, p.col); }
+  for (const b of S.bodies) { if (b.hz) dsUnhaz(D, b); b.st = 0; b.n = 0; b.fl = 0; b.pos.copy(b.rest); b.q.copy(S.q); if (S.ghost) dsHide(D, b); else dsWrite(D, b); dsGlow(D, b, 1); for (const p of b.parts) if (p.kind < 2) dsInk(D, p, p.col); }
 }
 function dsReset(D) {
   for (const b of D.live) b.live = false; D.live.length = 0;
@@ -3532,9 +3609,9 @@ function dsLaneOK(D, s, th, hr, f) { // would a big block at (s, th) still leave
 }
 function dsRubble(D, src, big) { // one pooled block thrown out of a shattering body
   const b = D.rub[D.rubNext]; D.rubNext = (D.rubNext + 1) % dsNRUB; if (b.hz) dsUnhaz(D, b);
-  if (big) b.h.set(2.3 + Math.random() * 1.2, 1.2 + Math.random() * .8, 1.9 + Math.random() * 1.2); else b.h.set(.5 + Math.random() * .9, .35 + Math.random() * .6, .5 + Math.random() * .9);
+  if (big) b.h.set(2.3 + Math.random() * 1.2, 1.2 + Math.random() * .8, 1.9 + Math.random() * 1.2); else if (src.S && src.S.shard) b.h.set(.8 + Math.random() * 1.3, .06 + Math.random() * .05, .1 + Math.random() * .16); else b.h.set(.5 + Math.random() * .9, .35 + Math.random() * .6, .5 + Math.random() * .9); // shard: boards and tubes, not masonry
   b.rad = b.h.length(); b.ext = Math.max(.6, Math.min(b.h.x, b.h.y, b.h.z)); b.hr = Math.max(b.h.x, b.h.z) * .9; b.big = big; b.S = src.S || null;
-  const p = b.parts[0]; p.lm.makeScale(b.h.x * 2, b.h.y * 2, b.h.z * 2); let col = dsPAL.conc; for (const sp of src.parts) if (sp.kind < 2) { col = sp.col; break; }
+  const p = b.parts[0]; p.lm.makeScale(b.h.x * 2, b.h.y * 2, b.h.z * 2); let col = dsPAL.conc; for (let k = 0, n = src.parts.length, k0 = src.S && src.S.shard ? Math.random() * n | 0 : 0; k < n; k++) { const sp = src.parts[(k0 + k) % n]; if (sp.kind < 2) { col = sp.col; break; } }
   D.mesh[0].setColorAt(p.idx, p.col.copy(col).multiplyScalar(.42 + Math.random() * .3)); D.mesh[0].instanceColor.needsUpdate = true;
   b.pos.set((Math.random() - .5) * src.h.x, (Math.random() - .5) * src.h.y, (Math.random() - .5) * src.h.z).applyQuaternion(src.q).add(src.pos);
   rv(b.vel, big ? 8 : 18).addScaledVector(src.vel, .5); if (src.S) b.vel.addScaledVector(src.S.zAxis, (Math.random() - .5) * (big ? 22 : 30)); rv(b.w, big ? 3 : 9); b.q.set(Math.random() - .5, Math.random() - .5, Math.random() - .5, Math.random() - .5).normalize();
@@ -3550,9 +3627,9 @@ function dsImpact(b, vr) { // dust, sparks, shake and sound for a body hitting t
   dsSparks(b.pos, 6 + sz * 22 | 0, b.rad * .5, 14 + vr * .4, 6, 3.2, 1.4, .3); dsSparks(b.pos, 4 + sz * 10 | 0, b.rad * .6, 10, 8, .4, .55, .6);
   dsShake(b.pos, sz * hit * 1.5, 150 + b.rad * 18); dsSfx('debris', clamp(sz * hit * 1.4, .15, 1.3), b.pos);
 }
-function dsSettle(D, b, L, f) { // come to rest lying on the flattest side, then publish as a hazard
+function dsSettle(D, b, L, f) { // come to rest lying on the flattest side (frames and truss sections go flat however they land), then publish as a hazard
   let best = -1, bk = 1, bs = 1; b.nrm.copy(dsE).negate();
-  for (let k = 0; k < 3; k++) { dsA.set(k === 0 ? 1 : 0, k === 1 ? 1 : 0, k === 2 ? 1 : 0).applyQuaternion(b.q); const d = dsA.dot(b.nrm), sc = Math.abs(d) / b.h.getComponent(k); if (sc > best) { best = sc; bk = k; bs = d < 0 ? -1 : 1; } }
+  for (let k = 0; k < 3; k++) { dsA.set(k === 0 ? 1 : 0, k === 1 ? 1 : 0, k === 2 ? 1 : 0).applyQuaternion(b.q); const d = dsA.dot(b.nrm), hk = b.h.getComponent(k), sc = Math.abs(d) / (b.S && b.S.shard ? hk * hk : hk); if (sc > best) { best = sc; bk = k; bs = d < 0 ? -1 : 1; } }
   dsA.set(bk === 0 ? bs : 0, bk === 1 ? bs : 0, bk === 2 ? bs : 0).applyQuaternion(b.q); dsQa.setFromUnitVectors(dsA, b.nrm); b.tq.copy(dsQa).multiply(b.q);
   b.hk = b.h.getComponent(bk); b.hr = Math.max(bk === 0 ? 0 : b.h.x, bk === 1 ? 0 : b.h.y, bk === 2 ? 0 : b.h.z) * .9; b.big = b.hr >= 2;
   b.s = L.s; b.th = L.th;
@@ -3568,7 +3645,7 @@ function dsStepBody(D, b, dt) { // returns true when the body is finished and le
     if (S.st !== 1) return true; if (S.ang < b.brk) return false;
     dsPose(b); dsA.copy(b.pos).sub(S.pivot); b.vel.crossVectors(S.axis, dsA).multiplyScalar(S.om); rv(dsB, 3); b.vel.add(dsB).addScaledVector(S.zAxis, (Math.random() - .5) * (S.side ? 26 : 16)); rv(b.w, 1.8).addScaledVector(S.axis, S.om);
     if (S.aim && Math.random() < S.aim) { // ballistic arc to a random spot on the channel beside the structure
-      track.toWorld(S.aimS + (Math.random() - .5) * 36, (Math.random() - .5) * 1.5 * Math.min(S.aimA, 1.2), 2, dsF).sub(b.pos); const tf = clamp(Math.hypot(dsF.x, dsF.z) / 26, .9, 2.2);
+      track.toWorld(S.aimS + (Math.random() - .5) * 36, (Math.random() - .5) * S.aimW * Math.min(S.aimA, 1.2), 2, dsF).sub(b.pos); const tf = clamp(Math.hypot(dsF.x, dsF.z) / 26, .9, 2.2);
       b.vel.set(dsF.x / tf, dsF.y / tf + .5 * dsGRAV * tf, dsF.z / tf);
     }
     b.st = 2; b.t = 0; S.left--; dsSparks(b.pos, 5, b.rad * .6, 9, 2, .9, 2.2, 2.6); if (Math.random() < .5) dsPuff(b.pos, b.rad, 1, .07, 2.2);
@@ -3599,18 +3676,18 @@ function dsStepBody(D, b, dt) { // returns true when the body is finished and le
     if (first) {
       dsImpact(b, vr);
       if (!b.rub) {
-        if (b.rad < 2.2 || (b.keep && S.kept < 3 && dsLaneOK(D, L.s, L.th, b.hr, f))) { if (b.rad >= 2.2) S.kept++; }
+        if (b.rad < 2.2 || (b.keep && S.kept < S.keepMax && dsLaneOK(D, L.s, L.th, b.hr, f))) { if (b.rad >= 2.2) S.kept++; }
         else { // shatter into pooled rubble: at most a few big blocks per structure, and only where a lane stays open
           b.vel.addScaledVector(dsE, -1.3 * vr).multiplyScalar(.7);
-          if (b.rad > 3.4 && S.bigs < (S.show ? 7 : 4) && dsLaneOK(D, L.s, clamp(L.th, -.5, .5), 3.2, f)) { S.bigs++; dsRubble(D, b, true); }
+          if (b.rad > 3.4 && S.bigs < (S.bigMax < 0 ? (S.show ? 7 : 4) : S.bigMax) && dsLaneOK(D, L.s, clamp(L.th, -.5, .5), 3.2, f)) { S.bigs++; dsRubble(D, b, true); }
           for (let k = b.rad > 3.4 ? 3 : 2; k > 0; k--) dsRubble(D, b, false);
           dsGone(D, b); return true;
         }
       }
       b.vel.addScaledVector(dsE, -1.32 * vr).multiplyScalar(.66); rv(dsA, 2.5); b.w.multiplyScalar(.4).add(dsA); return false;
     }
-    if (Math.abs(L.th) <= Math.min(b.hr >= 2 ? .55 : .8, f.A * .7) && (vr < 9 || b.n > 2)) { dsSettle(D, b, L, f); return b.st === 6; }
-    b.vel.addScaledVector(dsE, -1.2 * vr); if (vr > 3) b.vel.multiplyScalar(.75); else b.vel.multiplyScalar(1 - 1.4 * dt); b.w.multiplyScalar(1 - 3 * dt); return false; // too steep to rest: slide and tumble down the wall
+    if (Math.abs(L.th) <= Math.min(b.hr >= 2 ? .55 : .8, f.R > 100 ? f.A - 3 / f.R : f.A * .7) && (vr < 9 || b.n > 2)) { dsSettle(D, b, L, f); return b.st === 6; }
+    b.vel.addScaledVector(dsE, -1.2 * vr); if (vr > 3) b.vel.multiplyScalar(.75); else b.vel.multiplyScalar(1 - 1.4 * dt); b.w.multiplyScalar(1 - 3 * dt); return false; // too steep to rest: slide and tumble down the wall (a street, R over 100, is flat to the kerb: only its last 3 m are out of bounds)
   }
   if (b.st === 3) { // easing flat onto the surface
     b.t += dt; const k = 1 - Math.exp(-16 * dt); b.pos.lerp(b.tp, k); b.q.slerp(b.tq, k);
@@ -3693,7 +3770,7 @@ SD.on('frame', dt => {
   }
   for (const e of D.pulse) { // beacons blink, the weak brace flashes, flares flicker
     if (e.S.st) continue; const p = e.p, k = e.mode === 1 ? (Math.sin(dsT * 7 + e.ph) > 0 ? 1.15 : .3) : e.mode === 2 ? ((dsT * .9 + e.ph) % 1 < .45 ? 1 : .12) : .65 + Math.random() * .5;
-    D.mesh[2].setColorAt(p.idx, dsTint(p, k));
+    dsInk(D, p, dsTint(p, k));
   }
   D.mesh[2].instanceColor.needsUpdate = true;
   if (D.dirty) { D.dirty = false; for (const m of D.mesh) m.instanceMatrix.needsUpdate = true; }
