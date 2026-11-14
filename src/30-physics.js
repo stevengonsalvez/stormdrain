@@ -5,6 +5,11 @@
    main-track metres, th is the angle on the spur's own cross-section. rk marks a route in progress (on the spur, or in the air beyond the
    end of an open one): a car lost while rk is set goes back to the fork with the total it had there, so a failed shortcut never gains ground. */
 const G = V(0, -30, 0), H = .78, STEP = 1 / 120, SLOW = .5, ASSIST = .5, GRIP_K = .019, GRIP_MAX = 45;
+// PACE: simulated seconds per real second. Tracks, jumps, pads and weapons were all tuned at 3 g and 330 km/h; running the whole simulation at .6
+// is the same world at 1.1 g and 200 km/h, with every jump still landing where it did. Speeds and accelerations in the code stay in simulated units:
+// multiply a speed by PACE (an acceleration by PACE squared) for what the driver sees. Clocks shown to the driver count real seconds.
+// Steering is grip limited: yaw rate is LAT / speed (never more than YAW), so the car turns in less the faster it goes and tight bends need the brake.
+const PACE = .6, LAT = 40, YAW = 1.6, steerRate = v => Math.min(YAW, LAT / Math.max(v, 1));
 const fr = { p: V(), t: V(), n: V(), b: V(), k: V(), R: 0, A: 0, i: 0 }, loc = {}, loc2 = {}, VOID = .01; // a sheet narrower than VOID is a gap: nothing to drive or land on
 const nrm = V(), lat = V(), fw = V(), up = V(), rt = V(), tA = V(), tB = V(), tC = V(), m4 = new T3.Matrix4(), q1 = new T3.Quaternion();
 function newCar(id) {
@@ -54,8 +59,8 @@ function stepCar(c, dt) {
     const sp = c.br ? spurs[c.br - 1] : null, f = (sp || track).at(sp ? c.bu : c.s, fr), ct = Math.cos(c.th), st = Math.sin(c.th);
     nrm.copy(f.n).multiplyScalar(ct).addScaledVector(f.b, -st); lat.copy(f.n).multiplyScalar(st).addScaledVector(f.b, ct);
     let cp = Math.cos(c.psi), sp2 = Math.sin(c.psi), vF = c.vs * cp + c.vl * sp2, vS = -c.vs * sp2 + c.vl * cp;
-    c.psi += c.steer * lerp(2.1, 1.05, clamp(Math.abs(vF) / 100, 0, 1)) * dt * clamp(vF / 8, -1, 1);
-    vF += (gas * 38 * c.power + (c.boosting ? 34 : 0) + (c.surge > 0 ? 40 : 0) - brake * (vF > 1 ? 70 : 22) - .0042 * vF * Math.abs(vF) * (c.drag > 0 ? 3.5 : 1) - .03 * vF) * dt;
+    c.psi += c.steer * steerRate(Math.abs(vF)) * dt * clamp(vF / 8, -1, 1);
+    vF += (gas * 38 * c.power + (c.boosting ? 18 : 0) + (c.surge > 0 ? 40 : 0) - brake * (vF > 1 ? 70 : 22) - .0042 * vF * Math.abs(vF) * (c.drag > 0 ? 3.5 : 1) - .03 * vF) * dt;
     if (lock) vF *= Math.exp(-8 * dt);
     if (vF < -25) vF = -25;
     c.vF = vF;
@@ -118,7 +123,7 @@ function stepCar(c, dt) {
 }
 // knock a car off the surface: impulse is a world-space velocity change, spin is tumble strength in rad/s. Weapons and wrecks call this.
 SD.blast = (c, impulse, spin) => { if (c.on) { c.on = false; c.air = 0; c.pos.addScaledVector(c.n, .3); } c.vel.add(impulse); rv(c.w, spin || 0); };
-SD.respawn = reset;
+SD.respawn = reset; SD.steerRate = steerRate;
 
 function shove(c, dir, ov, j) {
   if (c.on) { const ds = dir.dot(c.t), dl = dir.dot(c.lat), sp = c.br ? track.spurs[c.br - 1] : null; if (sp) c.bu = clamp(c.bu + ds * ov, 0, sp.L - .01); else c.s = mod(c.s + ds * ov, track.len); c.th += dl * ov / (sp ? sp.R[c.bi] : track.R[c.i]); c.vs += ds * j; c.vl += dl * j; }
@@ -141,7 +146,7 @@ SD.blend = a => { for (const c of SD.cars) { simPose(c); c.sp.copy(c.pos); c.sq.
 SD.stepAll = dt => {
   for (const c of SD.cars) { simPose(c); c.pp.copy(c.pos); c.pq.copy(c.q); }
   SD.emit('drive', dt);
-  for (const c of SD.cars) { const k = c.slow > 0 ? SLOW : 1; stepCar(c, dt * k); c.lapT += dt * (1 - k); } // a slowed car lives in slow motion, its lap clock does not
+  for (const c of SD.cars) { const k = c.slow > 0 ? SLOW : 1; stepCar(c, dt * k); c.lapT += dt / PACE - dt * k; } // a slowed car lives in slow motion, its lap clock does not. The clock counts real seconds
   collide(); raceStep(dt); SD.emit('step', dt);
 };
 SD.simulate = secs => { for (let i = 0; i < secs * 120; i++) SD.stepAll(STEP); }; // test hook

@@ -26,7 +26,7 @@ SD.setupRace = (humans, ai, demo) => {
 function raceStep(dt) {
   const R = SD.race; if (!R) return;
   if (R.phase === 'count') { R.t -= dt; if (R.t <= 0) { R.phase = 'go'; SD.locked = false; for (const c of SD.cars) c.lapT = 0; SD.emit('go'); } return; }
-  R.time += dt;
+  R.time += dt / PACE; // the race clock counts real seconds
   for (const c of SD.cars) {
     if (c.finished) continue; const lap = Math.floor(c.total / track.len) + 1; if (lap <= c.lap) continue;
     if (c.lap > 0) { c.last = c.lapT; if (!c.best || c.last < c.best) c.best = c.last; }

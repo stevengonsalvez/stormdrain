@@ -117,7 +117,7 @@ function updateHud(v, dt) {
   const N = SD.cars.length, cnt = R.phase === 'count';
   txt(el.pos, '' + c.place); txt(el.of, '/' + N); txt(el.lap, clamp(c.lap, 1, R.laps) + '/' + R.laps); txt(el.pn, c.name);
   txt(el.time, c.finished ? fmt(c.finishT) : uiFmt1(R.time)); uiCls(el.time, 'done', c.finished);
-  if ((h.spT -= dt) <= 0) { h.spT = .066; txt(el.kmh, '' + Math.round(c.vel.length() * 3.6 * (c.slow > 0 ? SLOW : 1))); }
+  if ((h.spT -= dt) <= 0) { h.spT = .066; txt(el.kmh, '' + Math.round(c.vel.length() * 3.6 * PACE * (c.slow > 0 ? SLOW : 1))); }
   const bo = Math.round(c.boost * 100); if (bo !== h.boost) { h.boost = bo; el.boost.style.transform = 'scaleX(' + bo / 100 + ')'; }
   uiCls(el.spd, 'boost', !!c.boosting); uiCls(el.spd, 'dry', bo < 12);
 
@@ -125,9 +125,9 @@ function updateHud(v, dt) {
   if (tag !== h.tag) { h.tag = tag; if (tag) el.tag.textContent = tag; el.tag.className = 'h-tag' + (tag ? ' on' : '') + (tag === 'Grip failing' ? ' warn' : ''); }
 
   if (c.vs < -5 && !cnt && !c.finished) h.wrong += dt; else h.wrong = 0;
-  const warn = c.warn > 0, slowed = c.slow > 0, al = warn ? (c.warn < 10 ? 'Incoming ' + c.warn.toFixed(1) : 'Incoming') : slowed ? 'Slowed ' + c.slow.toFixed(1) : h.wrong > 1 ? 'Wrong way' : ''; // warn = seconds to impact
+  const warn = c.warn > 0, slowed = c.slow > 0, al = warn ? (c.warn < 10 ? 'Incoming ' + (c.warn / PACE).toFixed(1) : 'Incoming') : slowed ? 'Slowed ' + (c.slow / PACE).toFixed(1) : h.wrong > 1 ? 'Wrong way' : ''; // warn = seconds to impact
   if (al !== h.alert) { h.alert = al; if (al) el.alert.textContent = al; el.alert.className = 'h-alert' + (al ? ' on' : ''); }
-  uiCls(h.root, 'slowed', slowed); const sm = c.slowing > 0; uiCls(h.root, 'slowmo', sm); uiCls(el.slowc, 'on', sm); if (sm) txt(el.slowt, c.slowing.toFixed(1));
+  uiCls(h.root, 'slowed', slowed); const sm = c.slowing > 0; uiCls(h.root, 'slowmo', sm); uiCls(el.slowc, 'on', sm); if (sm) txt(el.slowt, (c.slowing / PACE).toFixed(1));
   uiCls(h.root, 'warn', warn); const sh = c.shield > 0; uiCls(h.root, 'shielded', sh); uiCls(el.shield, 'on', sh); if (sh) txt(el.shieldt, c.shield < 100 ? '' + Math.ceil(c.shield) : ''); // shield = seconds left
 
   for (let k = 0; k < 2; k++) { // power slots: 1 is what the fire button uses, 2 waits behind it

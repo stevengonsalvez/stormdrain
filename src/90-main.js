@@ -70,9 +70,9 @@ function renderView(v, dt) { // scene to HDR target, bright pass, two blur round
 let last = performance.now(), acc = 0;
 function frame(now) {
   requestAnimationFrame(frame);
-  const dt = Math.min(.05, (now - last) / 1000), live = SD.state === 'drive' || SD.state === 'results'; last = now; pollPads();
+  const dt = Math.min(.05, (now - last) / 1000), sdt = dt * (SD.race && SD.race.phase === 'count' ? 1 : PACE), live = SD.state === 'drive' || SD.state === 'results'; last = now; pollPads();
   if (SD.state !== 'paused') {
-    acc += dt; while (acc >= STEP) { SD.stepAll(STEP); acc -= STEP; } SD.blend(acc / STEP);
+    acc += sdt; while (acc >= STEP) { SD.stepAll(STEP); acc -= STEP; } SD.blend(acc / STEP);
     SD.time += dt;
     for (let i = 0; i < RN; i++) rainBase[i * 3 + 1] = mod(rainBase[i * 3 + 1] - 60 * dt, RB);
     if (!reduced && (flashT -= dt) < 0) { flashT = 5 + Math.random() * 11; flash = 1; } // lightning over the open channel
@@ -80,9 +80,9 @@ function frame(now) {
     for (const c of SD.cars) {
       const hit = Math.max(c.impact * .03, c.scrape * .01);
       if (hit > 0) { burst(c, c.impact > 0 ? 28 : 12, c.impact > 0 ? 10 : 8, 3, 1.4, .3); for (const v of SD.views) if (v.car === c && !v.spectate) { v.shake = Math.min(1.2, v.shake + hit); if (live) SD.sfx('thump', hit * 1.6, c.pos); } c.impact = c.scrape = 0; }
-      animCar(c, dt);
+      animCar(c, sdt);
     }
-    updateParticles(dt); SD.emit('frame', dt);
+    updateParticles(sdt); SD.emit('frame', sdt); // the world (particles, debris, effects) runs at PACE, except through the countdown, which nothing moves in; camera, HUD and audio run in real time
   }
   updateAudio(live);
   for (const v of SD.views) { if (v.spectate && SD.race) v.car = SD.race.order[0]; renderView(v, dt); updateHud(v, dt); }
