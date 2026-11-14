@@ -35,14 +35,16 @@ SETUP = r'''() => { const SD = window.__sd, W = window, PI = Math.PI, wrap = a =
     const s0 = sp.a - 160, endT = s0 + 160 + sp.span + 140, st = modes.map(() => ({ t: 0, forkT: null, mergeErr: null, lapBad: 0, tele: 0, air: 0, minV: 1e9, back: null, was: 0, far: 0 }));
     const aim = (c, mode) => { // the angle this car steers for
       if (c.br) { const q = t.spurs[c.br - 1]; let tgt = 0, best = 1e9;
-        for (const b of q.blocks) { const d = b.u - c.bu; if (d > -2 && d < 90 && d < best) { best = d; tgt = mode === 'block' ? b.th : wrap(b.th + (wrap(c.th - b.th) < 0 ? -1 : 1) * Math.min(PI, b.w + 4.5 / q.R[c.bi])); if (q.A[c.bi] < PI - .02) tgt = cl(tgt, -q.A[c.bi] + .1, q.A[c.bi] - .1); } }
+        for (const b of q.blocks) { const d = b.u - c.bu; if (mode === 'block' && c.on && d > 0 && d < 40) { c.th = b.th; c.vl = 0; c.psi = 0; } // placed for the last metres, like the rim run: steering at speed is too slow to be sure of the hit
+          if (d > -2 && d < 90 && d < best) { best = d; tgt = mode === 'block' ? b.th : wrap(b.th + (wrap(c.th - b.th) < 0 ? -1 : 1) * Math.min(PI, b.w + 4.5 / q.R[c.bi])); if (q.A[c.bi] < PI - .02) tgt = cl(tgt, -q.A[c.bi] + .1, q.A[c.bi] - .1); } }
         if (mode !== 'block') for (const b of q.pads) { const d = b.u - c.bu; if (d > -4 && d < 70 && d < best) { best = d; tgt = b.th; } }
         return tgt; }
       const g = ((sp.a - c.s) % len + len * 1.5) % len - len / 2; if (g < 0 || mode === 'main' && g < 2) return mode === 'main' && g > -sp.span ? c.__away : 0;
       if (mode === 'rim' && g < 2.5) { c.th = sp.tha - sg * (sp.ma + .7 / R0); c.vl = 0; c.psi = 0; } // the last metres are placed, so the clip is certain
       return mode === 'main' ? c.__away : mode === 'rim' ? sp.tha - sg * (sp.ma + .7 / R0) : sp.tha; };
-    SD.aiDrive = (c, dt) => { const mode = modes[c.id], i = c.input, tgt = aim(c, mode), R = c.br ? t.spurs[c.br - 1].R[c.bi] : t.R[c.i];
-      i.steer = c.on ? cl((cl(wrap(tgt - c.th) * R / 30, -.5, .5) - c.psi) * 3, -1, 1) : 0; i.gas = mode === 'slow' && c.__cap && c.vs > c.__v ? 0 : 1; i.brake = 0; i.boost = false; i.fire = false; };
+    SD.aiDrive = (c, dt) => { const mode = modes[c.id], i = c.input, tgt = aim(c, mode), q = c.br ? t.spurs[c.br - 1] : t, R = c.br ? q.R[c.bi] : t.R[c.i];
+      q.at(c.br ? c.bu : c.s, f); const kL = f.k.dot(f.n) * Math.sin(c.th) + f.k.dot(f.b) * Math.cos(c.th); // feed the bend forward: steering is grip limited, a plain heading loop runs wide
+      i.steer = c.on ? cl(((cl(wrap(tgt - c.th) * R / 30, -.5, .5) - c.psi) * 4 + c.vs * kL * .5) / SD.steerRate(Math.abs(c.vs)), -1, 1) : 0; i.gas = mode === 'slow' && c.__cap && c.vs > c.__v ? 0 : 1; i.brake = 0; i.boost = false; i.fire = false; };
     modes.forEach((mode, j) => { const c = SD.cars[j]; c.auto = true; c.__cap = true; c.__away = cl(sp.tha - sg * (sp.ma + (5 + 4 * j) / R0), -t.at(s0, f).A + .12, t.at(s0, f).A - .12); c.__v = mode === 'slow' ? sp.need * .55 : v0;
       c.br = c.rk = 0; c.s = ((s0 % len) + len) % len; c.th = mode === 'main' ? c.__away : mode === 'rim' ? sp.tha - sg * (sp.ma + .7 / R0) : sp.tha; c.psi = 0; c.vs = c.__v; c.vl = 0; c.on = true; c.total = s0; c.lap = Math.floor(s0 / len) + 1; c.tele = false; c.boost = 1; c.surge = 0; c.item = null; });
     let k2 = 0;
