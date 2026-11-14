@@ -52,7 +52,8 @@ function touchDown(c, tk, L) {
 function stepCar(c, dt) {
   const inp = c.input, lock = SD.locked, gas = lock ? 0 : inp.gas, brake = lock ? 0 : inp.brake, spurs = track.spurs;
   c.steer += (inp.steer - c.steer) * Math.min(1, dt * 9); c.gas = gas;
-  c.boosting = !lock && inp.boost && c.boost > .02 && gas > 0;
+  c.dry = inp.boost && (c.dry || c.boost <= .02); // ran the tank dry with boost held: it stays off until the key comes up, instead of relighting every few steps on the trickle of regen
+  c.boosting = !lock && inp.boost && !c.dry && gas > 0;
   c.boost = clamp(c.boost + (c.boosting ? -.3 : .11) * dt, 0, 1);
   if (c.surge > 0) c.surge -= dt; if (c.drag > 0) c.drag -= dt;
   if (c.on) {
