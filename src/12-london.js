@@ -68,6 +68,9 @@ const lnDef = { id: 'londonsw1', name: 'LONDON SW1', upright: true, world: 'lond
   { name: 'CAB RANK LEAP', note: 'Ramp over the rank · carry speed', kind: 'jump', a: 3690, tha: -.05, ma: .028, b: 3995, thb: -.05, mb: .03, need: 66,
     pts: [[3742, -11, 0, 30, .2, 0, 'bridge'], [3772, -21, 0, 30, .2], [3802, -28, .1, 30, .2], [3834, -29, 2.6, 30, .2], [3848, -29, 4.2, 30, .2], [3864, -29, 2.2, 30, .2], [3905, -27, .1, 30, .2], [3945, -16, 0, 30, .2]], // 29 m out: any nearer and a car in the air is inside the main sheet's landing margin
     gaps: [[158, 188]], pads: [[226, 0], [256, 0], [286, 0]], bait: [212, 0] }], // the point at 3848 is inside the gap: it only sets the slope of the two lips
+  // live traffic (58-traffic.js): n vehicles out at once; runs are [from, to, lanes], lanes a bit mask (1 left kerb lane, 2 left of the crown, 4 right of the crown, 8 right kerb lane).
+  // Whitehall keeps to the kerb lanes (the Cenotaph), South Bank, the Strand and the terrace to the right (route mouths and the leap's merge are on the left). Nothing between Haymarket and Pall Mall: the grid
+  traffic: { n: 10, runs: [[380, 840, 15], [935, 1425, 9], [1560, 1840, 15], [1990, 2660, 12], [2760, 3030, 15], [3430, 3700, 12], [3810, 4150, 12], [4290, 4580, 15]] },
   theme: { fog: 0x070b11, flash: 0x53627a, sky: 0x5d6f8c, ground: 0x1a1612, moon: 0x9db4d8, moonI: .5, moonDir: [.35, 1, -.3], density: .0015, hemiI: .95, rain: 1, storm: .25, exposure: 1.12, bloom: .95 } };
 Object.defineProperty(lnDef, 'pts', { get: () => lnPlan().pts, enumerable: true });
 SD.trackDefs.push(lnDef);
